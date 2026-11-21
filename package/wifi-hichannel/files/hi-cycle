@@ -106,4 +106,6 @@ fi
 [ -d /mnt/mmcblk0p1 ] && cat "$LOG" >>/mnt/mmcblk0p1/hi-cycle.log 2>/dev/null
 sync
 umount /mnt/mmcblk0p1 2>/dev/null
+# keep the chip's clock current: the next wake reads it before the network is up
+hinl settime 2>/dev/null
 hinl sleep

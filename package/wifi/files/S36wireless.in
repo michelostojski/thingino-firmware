@@ -254,6 +254,32 @@ start() {
 		exit 1
 	fi
 
+	# Hi3861L (hichannel): loading the driver takes about 1.7 s and nothing
+	# needs it before S38wpa_supplicant, which waits for the interface. Load
+	# it in the background so the camera modules and the streamer start
+	# meanwhile, then set the system clock from the chip's battery-backed
+	# clock (hinl gettime fails while that clock is unset).
+	case "$WLAN_MODULE_NAME" in
+		hichannel*)
+			if [ -z "$WLAN_FOREGROUND" ]; then
+				(
+					WLAN_FOREGROUND=1 "$0" start >/tmp/wireless.log 2>&1
+					i=0
+					while [ "$i" -lt 15 ]; do
+						if t=$(hinl gettime 2>/dev/null); then
+							date -u -s "$t" >/dev/null
+							break
+						fi
+						i=$((i + 1))
+						sleep 0.2
+					done
+				) &
+				echo "Loading $WLAN_MODULE_NAME in the background, log in /tmp/wireless.log"
+				return 0
+			fi
+			;;
+	esac
+
 	kernel_version=$(uname -r | cut -d. -f1-2)
 
 	if [ "$kernel_version" = "3.10" ]; then

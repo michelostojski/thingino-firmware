@@ -405,6 +405,18 @@ start() {
 
 	echo -c 15 "Starting WPA Supplicant"
 
+	# hichannel is loaded in the background by S36wireless: give it time
+	case "$WLAN_MODULE_NAME" in
+		hichannel*)
+			m=100 # limit to 10 seconds
+			while [ "$m" -gt 0 ]; do
+				ip link show dev "$IFACE" >/dev/null 2>&1 && break
+				m=$((m - 1))
+				sleep 0.1
+			done
+			;;
+	esac
+
 	# Interface is not present
 	if iface_exists "$IFACE"; then
 		echo "Found $IFACE interface"
