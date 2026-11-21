@@ -22,11 +22,20 @@ start() {
 		return
 	fi
 
+	# Time to wait for the [f] key, in tenths of a second. Default 20 (2s).
+	# A board can shorten this for faster boot via the failsafe_delay env var
+	# (e.g. set failsafe_delay=2 in its uenv.txt). enable_failsafe=true in the
+	# env remains the reliable recovery path regardless of this value.
+	failsafe_delay=$(fw_printenv -n failsafe_delay 2>/dev/null)
+	case "$failsafe_delay" in
+		'' | *[!0-9]*) failsafe_delay=20 ;;
+	esac
+
 	echo
 	echo -c 104 "Press the [f] key to enter failsafe mode"
 	echo
 
-	stty -icanon min 0 time 20 -echo
+	stty -icanon min 0 time "$failsafe_delay" -echo
 	key=$(dd bs=1 count=1 2>/dev/null)
 	stty sane
 

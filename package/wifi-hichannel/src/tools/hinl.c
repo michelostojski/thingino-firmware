@@ -29,6 +29,7 @@
 #include <unistd.h>
 #include <ctype.h>
 #include <stdarg.h>
+#include <time.h>
 #include <sys/socket.h>
 #include <sys/select.h>
 #include <sys/time.h>
@@ -343,6 +344,64 @@ static int do_sleep(void)
     return 1;
 }
 
+/* ---- chip clock. The chip keeps time while the SoC is powered off; the SoC
+   has no RTC. Time is exchanged as 10 bytes: year-2000 (signed), month, day,
+   hour, minute, second, then 4 bytes sent as zero. hinl uses UTC.
+   0x83 = set time, 0x84 = get time. An unset chip counts from 1970. ---- */
+static int do_gettime(void)
+{
+    unsigned char r[64];
+    int s = nl_open(), n, year;
+
+    if (s < 0) {
+        perror("netlink 28");
+        return 1;
+    }
+    n = nl_query(s, 0x84, NULL, 0, r, sizeof(r));
+    close(s);
+    if (n < 11) {
+        fprintf(stderr, "no time from the chip\n");
+        return 1;
+    }
+    year = 2000 + (signed char)r[5];
+    if (year < 2024) {
+        fprintf(stderr, "chip clock not set (%04d-%02u-%02u)\n", year, r[6], r[7]);
+        return 1;
+    }
+    /* a form busybox "date -u -s" accepts */
+    printf("%04d-%02u-%02u %02u:%02u:%02u\n", year, r[6], r[7], r[8], r[9], r[10]);
+    return 0;
+}
+
+static int do_settime(void)
+{
+    unsigned char pay[10];
+    time_t now = time(NULL);
+    struct tm *t = gmtime(&now);
+    int s;
+
+    if (!t || t->tm_year + 1900 < 2024) {
+        fprintf(stderr, "system clock not set; not copying it to the chip\n");
+        return 1;
+    }
+    s = nl_open();
+    if (s < 0) {
+        perror("netlink 28");
+        return 1;
+    }
+    memset(pay, 0, sizeof(pay));
+    pay[0] = (unsigned char)(t->tm_year + 1900 - 2000);
+    pay[1] = (unsigned char)(t->tm_mon + 1);
+    pay[2] = (unsigned char)t->tm_mday;
+    pay[3] = (unsigned char)t->tm_hour;
+    pay[4] = (unsigned char)t->tm_min;
+    pay[5] = (unsigned char)t->tm_sec;
+    nl_cmd(s, 0x83, pay, sizeof(pay));
+    usleep(200000);
+    close(s);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     unsigned char pay[MAXPAY], msg[NLMSG_HDRLEN + 5 + MAXPAY], rx[4096];
@@ -354,9 +413,13 @@ int main(int argc, char **argv)
     setvbuf(stdout, NULL, _IOLBF, 0);
 
     if (argc >= 2 && strcmp(argv[1], "version") == 0) {
-        printf("hinl 6 (reconnect, pir-on-sleep)\n");
+        printf("hinl 7 (reconnect, pir-on-sleep, clock)\n");
         return 0;
     }
+    if (argc >= 2 && strcmp(argv[1], "gettime") == 0)
+        return do_gettime();
+    if (argc >= 2 && strcmp(argv[1], "settime") == 0)
+        return do_settime();
     if (argc >= 2 && strcmp(argv[1], "status") == 0)
         return do_status();
     if (argc >= 2 && strcmp(argv[1], "sleep") == 0)
@@ -384,8 +447,10 @@ int main(int argc, char **argv)
                         "       %s wifi <ssid> [password|-] [seconds]\n"
                         "       %s up [conffile]   (default /etc/hinl.conf: ssid=, pass=, wdg=keep)\n"
                         "       %s status          (wake reason, time powered, battery)\n"
-                        "       %s sleep           (chip powers the SoC off until a wake event)\n",
-                argv[0], argv[0], argv[0], argv[0], argv[0]);
+                        "       %s sleep           (chip powers the SoC off until a wake event)\n"
+                        "       %s gettime         (chip clock, UTC, for: date -u -s \"$(hinl gettime)\")\n"
+                        "       %s settime         (copy the system clock to the chip)\n",
+                argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
         return 2;
     }
     if (argc >= 4 && strcmp(argv[3], "-") != 0) {
