@@ -1,11 +1,20 @@
 #!/bin/sh
 # Run by /init in the background, before the writable flash area is mounted
-# (see the hook in /init). Loads the image drivers from the read-only root so
-# they are in place when S06camera-first starts the video daemon; that step
-# then finds them loaded and only has to start the daemon.
+# (see the hook in /init). It does two things, both before the start scripts:
 #
-# Only /etc/modules as shipped in the image is visible here. Module lines
-# added later through the writable layer are loaded by S11modules as usual.
+# 1. Load the image drivers from the read-only root while the data partition
+#    is being scanned and mounted.
+# 2. Start the Raptor video daemon as soon as the writable layer and the
+#    temporary file systems are there, instead of waiting for the start
+#    scripts. Measured on this camera, the first start script runs about
+#    0.6 s after the data partition is mounted.
+#
+# pivot_root moves this process to the new root together with /init, so the
+# paths below are those of the final system. S06camera-first stays as the
+# fallback: it starts the daemon if this script has not.
+#
+# Only /etc/modules as shipped in the image is visible in step 1. Module
+# lines added later through the writable layer are loaded by S11modules.
 
 for f in /etc/modules /etc/modules.d/*; do
 	[ -r "$f" ] || continue
@@ -17,5 +26,22 @@ for f in /etc/modules /etc/modules.d/*; do
 				;;
 		esac
 	done <"$f"
+done
+
+[ -x /usr/bin/rvd ] || exit 0
+
+# "mount -a" in inittab mounts /run and, last, /sys. Once /sys is there the
+# overlay is the root and /run is the final tmpfs. Give up after 3 s.
+i=0
+while [ "$i" -lt 150 ]; do
+	if grep -q ' /sys sysfs ' /proc/mounts 2>/dev/null &&
+		grep -q ' /run tmpfs ' /proc/mounts 2>/dev/null; then
+		mkdir -p /var/run/rss
+		start-stop-daemon -S -b -x /usr/bin/rvd -- -c /etc/raptor.conf
+		: >/run/rvd-started-early
+		exit 0
+	fi
+	i=$((i + 1))
+	sleep 0.02
 done
 exit 0
