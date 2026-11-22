@@ -144,6 +144,17 @@ define THINGINO_PATCH_DEV_ENV
 endef
 UBOOT_PRE_BUILD_HOOKS += THINGINO_PATCH_DEV_ENV
 
+# Let the boot loader unpack an LZO packed kernel image.
+ifeq ($(BR2_PACKAGE_THINGINO_KOPT_KERNEL_LZO),y)
+ifneq ($(BR2_THINGINO_UBOOT_VERSION_2013_07),y)
+define THINGINO_UBOOT_ENABLE_LZO
+	$(call KCONFIG_ENABLE_OPT,CONFIG_LZO,$(@D)/.config)
+	$(UBOOT_KCONFIG_MAKE) olddefconfig
+endef
+UBOOT_PRE_BUILD_HOOKS += THINGINO_UBOOT_ENABLE_LZO
+endif
+endif
+
 # Drop the on-chip wired-Ethernet driver (DesignWare GMAC + PHY) when the board has no wired Ethernet.
 ifneq ($(BR2_ETHERNET),y)
 ifneq ($(BR2_THINGINO_UBOOT_VERSION_2013_07),y)

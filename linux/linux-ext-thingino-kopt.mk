@@ -38,3 +38,31 @@ define THINGINO_KOPT_USB_DT
 endef
 LINUX_PRE_BUILD_HOOKS += THINGINO_KOPT_USB_DT
 endif
+
+# Kernel image packed with LZO. The 3.10 vendor tree can only produce LZMA
+# and gzip images, so the image buildroot has just installed is replaced by
+# one made from the same vmlinux.bin, with the name, load address and entry
+# point taken from the original header.
+ifeq ($(BR2_PACKAGE_THINGINO_KOPT_KERNEL_LZO),y)
+LINUX_DEPENDENCIES += host-lzop
+define THINGINO_KOPT_REPACK_UIMAGE_LZO
+	set -e; \
+	img=$(BINARIES_DIR)/uImage; \
+	bin=$(LINUX_DIR)/arch/mips/boot/vmlinux.bin; \
+	mkimage=$(HOST_DIR)/bin/mkimage; \
+	lzop=$(HOST_DIR)/bin/lzop; \
+	[ -x $$lzop ] || lzop=$$(command -v lzop) || \
+		{ echo "thingino-kopt: lzop not found, cannot pack the kernel with LZO"; exit 1; }; \
+	info=$$($$mkimage -l $$img); \
+	name=$$(printf '%s\n' "$$info" | sed -n 's/^Image Name: *//p'); \
+	load=$$(printf '%s\n' "$$info" | sed -n 's/^Load Address: *//p'); \
+	entry=$$(printf '%s\n' "$$info" | sed -n 's/^Entry Point: *//p'); \
+	[ -n "$$load" ] && [ -n "$$entry" ] || \
+		{ echo "thingino-kopt: cannot read the header of $$img"; exit 1; }; \
+	$$lzop -9 -c $$bin > $$img.lzo; \
+	$$mkimage -A mips -O linux -T kernel -C lzo -a 0x$$load -e 0x$$entry \
+		-n "$$name" -d $$img.lzo $$img; \
+	rm -f $$img.lzo
+endef
+LINUX_POST_INSTALL_IMAGES_HOOKS += THINGINO_KOPT_REPACK_UIMAGE_LZO
+endif

@@ -21,6 +21,18 @@ config BR2_PACKAGE_THINGINO_KOPT_SQUASHFS_LZO
 	  together with BR2_TARGET_ROOTFS_SQUASHFS4_LZO on devices where the
 	  start-up time matters more than the size of the root file system.
 
+config BR2_PACKAGE_THINGINO_KOPT_KERNEL_LZO
+	bool "Kernel image packed with LZO"
+	depends on BR2_PACKAGE_THINGINO_KOPT
+	help
+	  Repack the kernel image with LZO instead of LZMA and let the boot
+	  loader unpack it. On a T31 the boot loader then needs about 0.05 s
+	  to unpack the kernel instead of 0.43 s. The image grows by about
+	  half, so the kernel partition is 2048 KiB instead of 1600 KiB and
+	  the data partition shrinks by the same amount. Changing this
+	  option changes the flash layout: install the full image, boot
+	  loader included, not a partial update.
+
 config BR2_PACKAGE_THINGINO_KOPT_CIFS
 	bool "CIFS"
 	depends on BR2_PACKAGE_THINGINO_KOPT
