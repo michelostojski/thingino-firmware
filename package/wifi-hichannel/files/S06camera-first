@@ -1,0 +1,42 @@
+#!/bin/sh
+# Camera first: load the image modules and start the Raptor video daemon
+# before the rest of the start scripts, so the sensor and encoder are already
+# producing frames when S31raptor starts the other daemons. The stock firmware
+# of this camera does the same: its encoder is the first program it starts.
+#
+# S11modules loads the remaining modules later (a second modprobe of the ones
+# loaded here does nothing), and S31raptor finds rvd running and its ring
+# present, so it goes straight on to the other daemons.
+
+CONF=/etc/raptor.conf
+
+image_modules() {
+	for f in /etc/modules /etc/modules.d/*; do
+		[ -r "$f" ] || continue
+		while read -r module args; do
+			case "$module" in
+				avpu* | tx_isp* | tx-isp* | sensor_*)
+					# shellcheck disable=SC2086
+					modprobe $module $args
+					;;
+			esac
+		done <"$f"
+	done
+}
+
+case "$1" in
+	start)
+		[ -x /usr/bin/rvd ] || exit 0
+		echo "Camera first: image modules and video daemon"
+		image_modules
+		mkdir -p /var/run/rss
+		start-stop-daemon -S -b -x /usr/bin/rvd -- -c "$CONF"
+		;;
+	stop | restart) ;;
+	*)
+		echo "Usage: $0 {start|stop|restart}"
+		exit 1
+		;;
+esac
+
+exit 0

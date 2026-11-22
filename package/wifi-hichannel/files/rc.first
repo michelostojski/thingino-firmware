@@ -1,0 +1,12 @@
+# Start scripts that run before all others on this battery camera, in this
+# order (see /etc/init.d/rcS). A motion wake is a cold start, so what matters
+# is how soon the video daemon and the recorder are up; everything that is not
+# needed for that runs afterwards in the usual numerical order.
+S01syslogd
+S05gpio
+# SD controller: the card needs about 1.8 s to appear after this
+S09mmc
+# Wi-Fi driver, loaded in the background; also sets the clock from the chip
+S10wireless
+# image modules and the video daemon
+S06camera-first

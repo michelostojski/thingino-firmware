@@ -11,8 +11,28 @@
 TZCODE_FILE="/etc/TZ"
 [ -s "$TZCODE_FILE" ] || echo -c 240 -e "- Cannot find $TZCODE_FILE"
 
+# Optional fast path: a board can list start scripts in /etc/rc.first, one
+# name per line. They run first, in the listed order, and are skipped in the
+# numerical pass below. Without that file nothing changes.
+RC_FIRST=""
+if [ -r /etc/rc.first ]; then
+	while read -r n _; do
+		case "$n" in
+			S*/* | "") continue ;;
+			S*) ;;
+			*) continue ;;
+		esac
+		[ -x "/etc/init.d/$n" ] || continue
+		RC_FIRST="$RC_FIRST $n"
+		/bin/sh -c "/etc/init.d/$n start"
+	done </etc/rc.first
+fi
+
 # Run init scripts in numerical order
 for i in $(find /etc/init.d/ -name "S*" -executable | sort -n); do
+	case " $RC_FIRST " in
+		*" ${i##*/} "*) continue ;;
+	esac
 	/bin/sh -c "$i start"
 done
 

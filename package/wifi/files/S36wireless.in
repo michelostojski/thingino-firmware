@@ -266,13 +266,22 @@ start() {
 					WLAN_FOREGROUND=1 "$0" start >/tmp/wireless.log 2>&1
 					i=0
 					while [ "$i" -lt 15 ]; do
-						if t=$(hinl gettime 2>/dev/null); then
-							date -u -s "$t" >/dev/null
-							break
-						fi
+						t=$(hinl gettime 2>&1)
+						case "$t" in
+							20*)
+								date -u -s "$t" >/dev/null
+								break
+								;;
+							*"not set"*)
+								# the chip lost power; NTP will set the time
+								break
+								;;
+						esac
 						i=$((i + 1))
 						sleep 0.2
 					done
+					# tells S30recorder-ready that the clock question is settled
+					: >/run/clock-from-chip
 				) &
 				echo "Loading $WLAN_MODULE_NAME in the background, log in /tmp/wireless.log"
 				return 0

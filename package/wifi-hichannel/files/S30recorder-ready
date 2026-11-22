@@ -1,0 +1,30 @@
+#!/bin/sh
+# Runs just before S31raptor. With the video daemon started early, the
+# recorder would otherwise come up before the SD card is mounted (the card
+# needs about 1.8 s after the controller starts) or before the clock has been
+# read from the Wi-Fi chip (clips are named by start time). Wait for both,
+# but never longer than 1.5 s: without a card there is nothing to wait for.
+
+MNT=/mnt/mmcblk0p1
+FLAG=/run/clock-from-chip
+
+case "$1" in
+	start)
+		i=0
+		while [ "$i" -lt 15 ]; do
+			grep -q " $MNT " /proc/mounts && [ -e "$FLAG" ] && break
+			i=$((i + 1))
+			sleep 0.1
+		done
+		grep -q " $MNT " /proc/mounts || echo "Recorder: SD card not mounted after $((i * 100)) ms"
+		[ -e "$FLAG" ] || echo "Recorder: clock not read from the chip after $((i * 100)) ms"
+		[ "$i" -gt 0 ] && echo "Recorder: waited $((i * 100)) ms for the SD card and the clock"
+		;;
+	stop | restart) ;;
+	*)
+		echo "Usage: $0 {start|stop|restart}"
+		exit 1
+		;;
+esac
+
+exit 0
