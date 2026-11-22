@@ -10,3 +10,9 @@ S09mmc
 S10wireless
 # image modules and the video daemon
 S06camera-first
+# audio and file system modules, SD mount handler, then the video daemons;
+# S30recorder-ready holds them until the card and the clock are there
+S11modules
+S30mdev
+S30recorder-ready
+S31raptor
