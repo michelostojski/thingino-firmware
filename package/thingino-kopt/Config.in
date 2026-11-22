@@ -12,6 +12,15 @@ config BR2_PACKAGE_THINGINO_KOPT_ADC
 	help
 	  Enable ADC (Analog to Digital) support
 
+config BR2_PACKAGE_THINGINO_KOPT_SQUASHFS_LZO
+	bool "SquashFS LZO"
+	depends on BR2_PACKAGE_THINGINO_KOPT
+	help
+	  Let the kernel mount an LZO compressed SquashFS root. LZO unpacks
+	  several times faster than XZ, at the price of a larger image. Use
+	  together with BR2_TARGET_ROOTFS_SQUASHFS4_LZO on devices where the
+	  start-up time matters more than the size of the root file system.
+
 config BR2_PACKAGE_THINGINO_KOPT_CIFS
 	bool "CIFS"
 	depends on BR2_PACKAGE_THINGINO_KOPT

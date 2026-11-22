@@ -1,6 +1,14 @@
 # This is a configuration-only package that doesn't download source
 THINGINO_KOPT_SOURCE =
 
+################ SQUASHFS #########################
+ifeq ($(BR2_PACKAGE_THINGINO_KOPT_SQUASHFS_LZO),y)
+define THINGINO_KOPT_LINUX_CONFIG_FIXUPS_SQUASHFS_LZO
+	$(call KCONFIG_ENABLE_OPT,CONFIG_SQUASHFS_LZO)
+	$(call KCONFIG_ENABLE_OPT,CONFIG_LZO_DECOMPRESS)
+endef
+endif
+
 ################ JZ_MAC #########################
 ifeq ($(BR2_PACKAGE_THINGINO_KOPT_JZ_MAC_V12),y)
 define THINGINO_KOPT_LINUX_CONFIG_FIXUPS_JZ_MAC_V12
@@ -659,6 +667,7 @@ endif
 ####################################################
 #This is required for BR to successfully concatenate the kernel options when used with modules
 define THINGINO_KOPT_LINUX_CONFIG_FIXUPS
+	$(call THINGINO_KOPT_LINUX_CONFIG_FIXUPS_SQUASHFS_LZO)
 	$(call THINGINO_KOPT_LINUX_CONFIG_FIXUPS_JZ_MAC_V12)
 	$(call THINGINO_KOPT_LINUX_CONFIG_FIXUPS_JZ_MAC_V13)
 	$(call THINGINO_KOPT_LINUX_CONFIG_FIXUPS_JZ_MAC_INTERNAL_PHY)
