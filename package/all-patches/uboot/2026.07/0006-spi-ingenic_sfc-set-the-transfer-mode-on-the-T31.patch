@@ -1,0 +1,69 @@
+spi: ingenic_sfc: set the transfer mode on the T31
+
+The driver writes the transfer mode (single, dual, quad) only to
+SFC_TRAN_CONF1. On a T31 that has no effect: with spi-rx-bus-width = <4>
+the SPI NOR core switches to the quad output read, the controller keeps
+sampling one data line, the read takes exactly as long as before and
+returns garbage (bad environment CRC, "Wrong Image Type" on the kernel).
+
+The T31 has the older SFC revision, where the transfer mode is in
+SFC_TRAN_CONF0[31:29], the field this driver's register overlay calls
+clk_mode. Program it there for "ingenic,t31-sfc".
+
+The register position is taken from the T31 kernel driver as remembered,
+not from a datasheet; it is confirmed only if a quad read returns correct
+data on the hardware.
+
+--- a/drivers/spi/ingenic_sfc.h	2026-11-22 13:46:53.264261978 +0000
++++ b/drivers/spi/ingenic_sfc.h	2026-11-22 13:46:53.318373286 +0000
+@@ -103,9 +103,16 @@
+ 	struct clk clk;
+ 	u32 max_freq;
+ 	u32 mode;
++	bool tran_mode_in_conf0;
+ };
+ 
+ /*
++ * Driver data: the older SFC revision (T31) has no SFC_TRAN_CONF1 and
++ * takes the transfer mode in SFC_TRAN_CONF0[31:29].
++ */
++#define SFC_TRAN_MODE_IN_CONF0		BIT(0)
++
++/*
+  * Bit-field register overlay. Matches the vendor sfc_reg_t so the
+  * ported register sequence stays byte-for-byte equivalent.
+  */
+--- a/drivers/spi/ingenic_sfc.c	2026-11-22 13:46:53.264236813 +0000
++++ b/drivers/spi/ingenic_sfc.c	2026-11-22 13:46:53.318605650 +0000
+@@ -214,6 +214,13 @@
+ 	reg.sfc_tran_cfg0.data_en = (op->data.nbytes > 0) ? 1 : 0;
+ 	reg.sfc_tran_cfg0.cmd = op->cmd.opcode;
+ 	reg.sfc_tran_cfg0.dmy_bits = dummy;
++	/*
++	 * Older SFC revision: bits 31:29 of TRAN_CONF0 select the transfer
++	 * mode. Without this every op runs in single-line mode whatever the
++	 * opcode, so a dual or quad read returns garbage.
++	 */
++	if (sfc->tran_mode_in_conf0)
++		reg.sfc_tran_cfg0.clk_mode = sfc_set_tran_mode(op);
+ 	sfc_writel(sfc, SFC_TRAN_CONF0(0), reg.b32);
+ 
+ 	reg.b32 = sfc_readl(sfc, SFC_TRAN_CONF1(0));
+@@ -404,6 +411,8 @@
+ 	int ret;
+ 
+ 	sfc->dev = bus;
++	sfc->tran_mode_in_conf0 = dev_get_driver_data(bus) &
++				  SFC_TRAN_MODE_IN_CONF0;
+ 
+ 	/*
+ 	 * The SFC pins are muxed by the pin controller (pinctrl-0) and
+@@ -440,7 +449,7 @@
+ 
+ static const struct udevice_id sfc_ids[] = {
+ 	{ .compatible = "ingenic,a1-sfc" },
+-	{ .compatible = "ingenic,t31-sfc" },
++	{ .compatible = "ingenic,t31-sfc", .data = SFC_TRAN_MODE_IN_CONF0 },
+ 	{ .compatible = "ingenic,t32-sfc" },
+ 	{ .compatible = "ingenic,t33-sfc" },
+ 	{ .compatible = "ingenic,t40-sfc" },
