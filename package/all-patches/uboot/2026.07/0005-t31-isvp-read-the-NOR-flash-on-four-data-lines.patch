@@ -1,0 +1,22 @@
+t31-isvp: read the NOR flash on four data lines
+
+The flash node has no spi-rx-bus-width, so the SPI NOR core uses the
+single-line fast read. Measured on a T31ZL camera with an XT25F128B:
+1.6 MB in 0.525 s, about 3.1 MB/s, whatever speed is passed to
+"sf probe". The SFC controller and its driver handle the 1-1-4 transfer
+mode, so let the core use the quad output read. This shortens the SPL's
+load of U-Boot, the environment load and the kernel load.
+
+This assumes the board wires all four data lines to the flash. That has
+not been verified for boards other than the one it was tried on.
+
+--- a/arch/mips/dts/t31-isvp.dtsi	2026-11-22 13:26:38.303804392 +0000
++++ b/arch/mips/dts/t31-isvp.dtsi	2026-11-22 13:26:38.321998046 +0000
+@@ -42,6 +42,7 @@
+ 		compatible = "jedec,spi-nor";
+ 		reg = <0>;
+ 		spi-max-frequency = <50000000>;
++		spi-rx-bus-width = <4>;
+ 	};
+ };
+ 
