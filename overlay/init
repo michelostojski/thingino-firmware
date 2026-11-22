@@ -138,6 +138,17 @@ mount -t proc proc /proc ||
 grep -q 'root=.*nfs\|mmcblk\|ram' /proc/cmdline &&
 	die "Not an MTD RootFS!"
 
+# Optional early hook from the read-only root. It runs in the background
+# while the data partition is scanned and mounted below, which is the longest
+# step of this script. A board can use it to load drivers that do not depend
+# on the writable layer. Without the file nothing changes.
+if [ -x /etc/init.early ]; then
+	(
+		trap - EXIT
+		exec /etc/init.early
+	) >/dev/null 2>&1 &
+fi
+
 # Mount data partition (single overlay covering whole filesystem)
 if grep -q 'ubi\.mtd=' /proc/cmdline; then
 	mount_ubifs overlay /overlay

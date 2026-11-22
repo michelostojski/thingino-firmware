@@ -68,6 +68,8 @@ define WIFI_HICHANNEL_INSTALL_TARGET_CMDS
 		$(TARGET_DIR)/etc/init.d/S30recorder-ready
 	$(INSTALL) -D -m 0644 $(WIFI_HICHANNEL_PKGDIR)/files/rc.first \
 		$(TARGET_DIR)/etc/rc.first
+	$(INSTALL) -D -m 0755 $(WIFI_HICHANNEL_PKGDIR)/files/init.early \
+		$(TARGET_DIR)/etc/init.early
 endef
 
 $(eval $(kernel-module))
