@@ -13,6 +13,7 @@
 #include "oal_completion.h"
 #include "hi_types.h"
 #include <linux/delay.h>
+#include <linux/module.h>
 #include <linux/interrupt.h>
 #include <linux/gpio.h>
 #include <linux/pm_runtime.h>
@@ -702,10 +703,18 @@ failed_unc_buf_alloc:
     }
     return -OAL_ENOMEM;
 }
+/* Longest time, in ms, to wait for the chip's credits after the SDIO function
+   is enabled. The wait ends as soon as the credits read non-zero. */
+static unsigned int init_wait_ms = 1500;
+module_param(init_wait_ms, uint, 0444);
+MODULE_PARM_DESC(init_wait_ms, "max wait for the chip credits at start, in ms");
+
 hi_s32 oal_sdio_dev_init(oal_channel_stru *hi_sdio)
 {
     struct sdio_func   *func = HI_NULL;
     hi_s32               ret;
+    hi_u32               credit = 0;
+    unsigned int         waited = 0;
 
     if (hi_sdio == HI_NULL || hi_sdio->func == HI_NULL) {
         return -OAL_EFAIL;
@@ -742,9 +751,17 @@ hi_s32 oal_sdio_dev_init(oal_channel_stru *hi_sdio)
 
     oal_enable_sdio_state(hi_sdio, OAL_SDIO_ALL);
     oal_sdio_release_host(hi_sdio->func);
-    /* The chip's extend area (credits) reads as zero for about a second
-       after the function is enabled; give it time before hcc starts. */
-    msleep(1500);
+    /* The chip's extend area (credits) reads as zero for a while after the
+       function is enabled, about a second after a chip reset. Poll it, and
+       let hcc start as soon as the credits are there. */
+    while (waited < init_wait_ms) {
+        if (oal_sdio_get_credit(hi_sdio, &credit) == 0 && credit != 0) {
+            break;
+        }
+        msleep(20);
+        waited += 20;
+    }
+    printk(KERN_INFO "hichannel: credits 0x%x after %u ms\n", credit, waited);
     return HI_SUCCESS;
 
 
