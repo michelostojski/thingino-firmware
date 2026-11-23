@@ -401,7 +401,19 @@ stop_client() {
 
 start() {
 	# Credential from SD card
-	credentials_from_card
+	case "$WLAN_MODULE_NAME" in
+		hichannel*)
+			# Battery camera: every wake is a cold start and the recorder
+			# has just begun writing to the card, which can hold any other
+			# access to it for seconds (5 s measured on a CG721 for the
+			# test below). Look on the card only while no network is
+			# configured; that is when the file is needed.
+			[ "$mode" = "client" ] || credentials_from_card
+			;;
+		*)
+			credentials_from_card
+			;;
+	esac
 
 	echo -c 15 "Starting WPA Supplicant"
 
