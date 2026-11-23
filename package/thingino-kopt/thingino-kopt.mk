@@ -1,6 +1,13 @@
 # This is a configuration-only package that doesn't download source
 THINGINO_KOPT_SOURCE =
 
+################ SFC #########################
+ifeq ($(BR2_PACKAGE_THINGINO_KOPT_SFC_QUAD_READ),y)
+define THINGINO_KOPT_LINUX_CONFIG_FIXUPS_SFC_QUAD_READ
+	$(call KCONFIG_ENABLE_OPT,CONFIG_SFC_QUAD_READ)
+endef
+endif
+
 ################ SQUASHFS #########################
 ifeq ($(BR2_PACKAGE_THINGINO_KOPT_SQUASHFS_LZO),y)
 define THINGINO_KOPT_LINUX_CONFIG_FIXUPS_SQUASHFS_LZO
@@ -668,6 +675,7 @@ endif
 #This is required for BR to successfully concatenate the kernel options when used with modules
 define THINGINO_KOPT_LINUX_CONFIG_FIXUPS
 	$(call THINGINO_KOPT_LINUX_CONFIG_FIXUPS_SQUASHFS_LZO)
+	$(call THINGINO_KOPT_LINUX_CONFIG_FIXUPS_SFC_QUAD_READ)
 	$(call THINGINO_KOPT_LINUX_CONFIG_FIXUPS_JZ_MAC_V12)
 	$(call THINGINO_KOPT_LINUX_CONFIG_FIXUPS_JZ_MAC_V13)
 	$(call THINGINO_KOPT_LINUX_CONFIG_FIXUPS_JZ_MAC_INTERNAL_PHY)

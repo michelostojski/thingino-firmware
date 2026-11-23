@@ -1,0 +1,136 @@
+jz_sfc: read on four data lines when the flash already allows it
+
+The T31 kernel is built with CONFIG_SPI_STANDARD and reads the NOR flash
+on one data line. CONFIG_SPI_QUAD is not usable as it is: its setup code
+writes the flash status register with a table entry that, for the
+XT25F128B, tests the wrong bit and sends a two byte value of which only
+one byte is initialised. On a CG721 this set the CMP bit and write
+protected the whole chip.
+
+Add CONFIG_SFC_QUAD_READ for standard mode builds. On the first read the
+driver reads status register 2 and, if the quad enable bit is already
+set, uses the quad output read command (6Bh) for data reads. It never
+writes the status register, and programming and erasing stay on one
+line. Without the bit, or on a flash chip it was not tested with, the
+driver reads on one line as before. The two extra data pins are muxed to
+the controller when the option is set.
+
+diff --git a/arch/mips/xburst/soc-t31/common/platform.c b/arch/mips/xburst/soc-t31/common/platform.c
+index 12945e4..cf72bb4 100644
+--- a/arch/mips/xburst/soc-t31/common/platform.c
++++ b/arch/mips/xburst/soc-t31/common/platform.c
+@@ -117,7 +117,7 @@ struct jz_gpio_func_def platform_devio_array[] = {
+ #endif
+ 
+ #ifdef CONFIG_MTD_JZ_SFC
+-#ifdef CONFIG_SPI_QUAD
++#if defined(CONFIG_SPI_QUAD) || defined(CONFIG_SFC_QUAD_READ)
+ 	SFC_PORTA_QUAD,
+ #else
+ 	SFC_PORTA,
+diff --git a/drivers/mtd/devices/Kconfig b/drivers/mtd/devices/Kconfig
+index 4a2b489..1cf0fe4 100644
+--- a/drivers/mtd/devices/Kconfig
++++ b/drivers/mtd/devices/Kconfig
+@@ -132,6 +132,17 @@ config SPI_QUAD
+ 	  Say Y Here to enable spi QUAD MODE
+ endchoice
+ 
++config SFC_QUAD_READ
++	bool "read on four data lines when the flash already allows it"
++	depends on MTD_JZ_SFC_NOR && SPI_STANDARD
++	help
++	  Read the NOR flash with the quad output read command (6Bh) when
++	  the quad enable bit of the flash is already set, as a boot loader
++	  that reads on four lines leaves it. The status register is only
++	  read, never written, and programming and erasing stay on one
++	  line. Without the bit the driver reads on one line as before.
++	  Limited to flash chips this was tested with.
++
+ endif
+ 
+ config MTD_DATAFLASH_OTP
+diff --git a/drivers/mtd/devices/jz_sfc.c b/drivers/mtd/devices/jz_sfc.c
+index d19ba8d..684e99d 100755
+--- a/drivers/mtd/devices/jz_sfc.c
++++ b/drivers/mtd/devices/jz_sfc.c
+@@ -113,6 +113,10 @@ int jz_nor_info_num = ARRAY_SIZE(jz_sfc_nor_info);
+ struct mtd_partition *jz_mtd_partition;
+ struct spi_nor_platform_data *board_info;
+ int quad_mode = 0;
++#ifdef CONFIG_SFC_QUAD_READ
++/* -1: not checked yet, 0: read on one line, 1: read on four lines */
++static int sfc_quad_read = -1;
++#endif
+ 
+ 
+ static  struct sfc_nor_info * check_cmd(int cmd)
+@@ -334,6 +338,11 @@ static int sfc_pio_transfer(struct jz_sfc *flash)
+ 		if(flash->rw_mode & R_MODE){
+ #ifdef CONFIG_SPI_QUAD
+ 			sfc_mode(flash,0,flash->board_info->quad_mode->sfc_mode);
++#elif defined(CONFIG_SFC_QUAD_READ)
++			if (flash->nor_info->cmd == CMD_QUAD_READ)
++				sfc_mode(flash,0,TRAN_SPI_QUAD);
++			else
++				sfc_mode(flash,0,flash->sfc_mode);
+ #else
+ 			sfc_mode(flash,0,flash->sfc_mode);
+ #endif
+@@ -814,6 +823,45 @@ static int jz_spi_norflash_erase(struct mtd_info *mtd, struct erase_info *instr)
+ }
+ 
+ 
++#ifdef CONFIG_SFC_QUAD_READ
++/*
++ * Decide once whether data can be read on four lines. The status register
++ * is only read here: the quad enable bit is left as the boot loader set it.
++ * Called with flash->lock held.
++ */
++static void jz_spi_norflash_check_quad_read(struct jz_sfc *flash)
++{
++	unsigned char command[1];
++	unsigned char status[16];
++	struct sfc_transfer transfer[1];
++	int ret;
++
++	sfc_quad_read = 0;
++
++	/* XT25F128B: quad enable is bit 1 of status register 2 (35h). */
++	if (flash->board_info->id != 0x0b4018)
++		return;
++
++	status[0] = 0;
++	command[0] = CMD_RDSR_1;
++	transfer[0].tx_buf = command;
++	transfer[0].tx_buf1 = NULL;
++	transfer[0].rx_buf = status;
++	transfer[0].len = 1;
++	ret = jz_sfc_pio_txrx(flash, transfer);
++	if (ret != transfer[0].len) {
++		dev_err(flash->dev, "cannot read status register 2, reading on one line\n");
++		return;
++	}
++
++	if (status[0] & 0x02)
++		sfc_quad_read = 1;
++
++	printk(KERN_INFO "jz_sfc: status register 2 = 0x%02x, reading on %s\n",
++	       status[0], sfc_quad_read ? "four lines" : "one line");
++}
++#endif
++
+ static int jz_spi_norflash_read(struct mtd_info *mtd, loff_t from,
+ 		size_t len, size_t *retlen, unsigned char *buf)
+ {
+@@ -839,6 +887,10 @@ static int jz_spi_norflash_read(struct mtd_info *mtd, loff_t from,
+ 
+ #ifdef CONFIG_SPI_QUAD
+ 	command_stage1[0] = flash->board_info->quad_mode->cmd_read;//SPINOR_OP_READ_1_1_4;
++#elif defined(CONFIG_SFC_QUAD_READ)
++	if (sfc_quad_read < 0)
++		jz_spi_norflash_check_quad_read(flash);
++	command_stage1[0] = sfc_quad_read ? CMD_QUAD_READ : SPINOR_OP_READ;
+ #else
+ 	command_stage1[0] = SPINOR_OP_READ;//SPINOR_OP_READ_FAST;
+ #endif

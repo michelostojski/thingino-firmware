@@ -12,6 +12,19 @@ config BR2_PACKAGE_THINGINO_KOPT_ADC
 	help
 	  Enable ADC (Analog to Digital) support
 
+config BR2_PACKAGE_THINGINO_KOPT_SFC_QUAD_READ
+	bool "SFC NOR: read on four data lines"
+	depends on BR2_PACKAGE_THINGINO_KOPT
+	help
+	  Let the 3.10 kernel read the SPI NOR flash on four data lines
+	  when the boot loader has already enabled quad mode in the flash
+	  (CONFIG_SFC_QUAD_READ, added by a kernel patch). The kernel only
+	  reads the status register, never writes it, and falls back to
+	  one line otherwise. Measured on a T31 with an XT25F128B: 8.3 MB/s
+	  instead of 2.6 MB/s. Do not use the vendor CONFIG_SPI_QUAD
+	  option for this: its setup code wrote a wrong value to the
+	  status register of that flash and write protected it.
+
 config BR2_PACKAGE_THINGINO_KOPT_SQUASHFS_LZO
 	bool "SquashFS LZO"
 	depends on BR2_PACKAGE_THINGINO_KOPT
