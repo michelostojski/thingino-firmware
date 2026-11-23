@@ -24,6 +24,23 @@ image_modules() {
 	done
 }
 
+# The audio module takes about 0.5 s to load (the codec start-up has fixed
+# pauses) and the recorder needs it for the sound of the clip. Load it in the
+# background now, so that S11modules does not hold the start scripts for it.
+audio_module() {
+	for f in /etc/modules /etc/modules.d/*; do
+		[ -r "$f" ] || continue
+		while read -r module args; do
+			case "$module" in
+				audio*)
+					# shellcheck disable=SC2086
+					modprobe $module $args
+					;;
+			esac
+		done <"$f"
+	done
+}
+
 case "$1" in
 	start)
 		[ -x /usr/bin/rvd ] || exit 0
@@ -31,6 +48,7 @@ case "$1" in
 		image_modules
 		mkdir -p /var/run/rss
 		start-stop-daemon -S -b -x /usr/bin/rvd -- -c "$CONF"
+		audio_module >/dev/null 2>&1 &
 		;;
 	stop | restart) ;;
 	*)

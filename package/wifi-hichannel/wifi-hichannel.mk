@@ -73,5 +73,19 @@ define WIFI_HICHANNEL_INSTALL_TARGET_CMDS
 		$(TARGET_DIR)/etc/init.early
 endef
 
+# On a wake the recorder is what matters: let S31raptor start it right after
+# the audio daemon, before the OSD, RTSP, HTTP and IR-cut daemons. S31raptor
+# belongs to the Raptor package, so its order is changed once all packages
+# are installed. Running this twice gives the same file.
+define WIFI_HICHANNEL_RECORDER_FIRST
+	f=$(TARGET_DIR)/etc/init.d/S31raptor; \
+	if [ -f $$f ] && grep -q '^[[:space:]]*start_daemon rmr$$' $$f && \
+		grep -q '^[[:space:]]*start_daemon rod$$' $$f; then \
+		sed -i -e '/^[[:space:]]*start_daemon rmr$$/d' \
+			-e 's/^\([[:space:]]*\)start_daemon rod$$/\1start_daemon rmr\n\1start_daemon rod/' $$f; \
+	fi
+endef
+WIFI_HICHANNEL_TARGET_FINALIZE_HOOKS += WIFI_HICHANNEL_RECORDER_FIRST
+
 $(eval $(kernel-module))
 $(eval $(generic-package))
