@@ -1,24 +1,59 @@
 #!/bin/sh
-# Runs just before S31raptor. With the video daemon started early, the
-# recorder would otherwise come up before the SD card is mounted (the card
-# needs about 1.8 s after the controller starts) or before the clock has been
-# read from the Wi-Fi chip (clips are named by start time). Wait for both,
-# but never longer than 1.5 s: without a card there is nothing to wait for.
+# Runs just before S31raptor. A motion wake is a cold start and the clip
+# begins when the recorder starts, so start the recorder here, as soon as
+# what it needs is there, instead of leaving it to S31raptor, which starts
+# it after five other daemons:
+#
+# - the SD card is mounted,
+# - the clock has been read from the Wi-Fi chip (clips are named by start
+#   time),
+# - the video daemon has created its main ring.
+#
+# Never wait longer than 1.5 s: without a card there is nothing to wait for.
+# S31raptor still runs afterwards and finds the recorder already started.
 
 MNT=/mnt/mmcblk0p1
 FLAG=/run/clock-from-chip
+RING=/dev/shm/rss_ring_main
+CONF=/etc/raptor.conf
+
+# config_bool <section> <key> <default>, as in S31raptor
+config_bool() {
+	val=$(raptorctl config get "$1" "$2" 2>/dev/null | tr -d '\r\n')
+	val=$(printf '%s' "${val:-$3}" | tr 'A-Z' 'a-z')
+	case "$val" in
+		true | yes | 1 | on) return 0 ;;
+		*) return 1 ;;
+	esac
+}
 
 case "$1" in
 	start)
 		i=0
-		while [ "$i" -lt 15 ]; do
-			grep -q " $MNT " /proc/mounts && [ -e "$FLAG" ] && break
+		while [ "$i" -lt 30 ]; do
+			grep -q " $MNT " /proc/mounts && [ -e "$FLAG" ] && [ -e "$RING" ] && break
 			i=$((i + 1))
-			sleep 0.1
+			sleep 0.05
 		done
-		grep -q " $MNT " /proc/mounts || echo "Recorder: SD card not mounted after $((i * 100)) ms"
-		[ -e "$FLAG" ] || echo "Recorder: clock not read from the chip after $((i * 100)) ms"
-		[ "$i" -gt 0 ] && echo "Recorder: waited $((i * 100)) ms for the SD card and the clock"
+		grep -q " $MNT " /proc/mounts || echo "Recorder: SD card not mounted after $((i * 50)) ms"
+		[ -e "$FLAG" ] || echo "Recorder: clock not read from the chip after $((i * 50)) ms"
+		[ -e "$RING" ] || echo "Recorder: no video ring after $((i * 50)) ms"
+		[ "$i" -gt 0 ] && echo "Recorder: waited $((i * 50)) ms for the SD card, the clock and the video"
+
+		if [ -e "$RING" ] && [ -x /usr/bin/rmr ] && config_bool recording enabled false; then
+			# the audio daemon first, as S31raptor does, so that the
+			# clip has sound from its start
+			if [ -x /usr/bin/rad ] && config_bool audio enabled true; then
+				if [ -f /usr/lib/libimp-nodbg.so ]; then
+					env LD_PRELOAD=/usr/lib/libimp-nodbg.so \
+						start-stop-daemon -S -b -x /usr/bin/rad -- -c "$CONF"
+				else
+					start-stop-daemon -S -b -x /usr/bin/rad -- -c "$CONF"
+				fi
+			fi
+			start-stop-daemon -S -b -x /usr/bin/rmr -- -c "$CONF"
+			echo "Recorder: started"
+		fi
 		;;
 	stop | restart) ;;
 	*)
