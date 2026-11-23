@@ -1,0 +1,13 @@
+#!/bin/sh
+# CG721: run the battery wake/sleep cycle as soon as the Wi-Fi link is up
+# (S38wpa_supplicant), without waiting for the rest of the start scripts:
+# on battery every second awake costs, and the report should go out early.
+case "$1" in
+	start)
+		/usr/sbin/hi-cycle &
+		;;
+	stop)
+		killall hi-cycle 2>/dev/null
+		;;
+esac
+exit 0

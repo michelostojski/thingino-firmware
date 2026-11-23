@@ -60,8 +60,9 @@ define WIFI_HICHANNEL_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/tools/hinl $(TARGET_DIR)/usr/bin/hinl
 	$(INSTALL) -D -m 0755 $(WIFI_HICHANNEL_PKGDIR)/files/hi-cycle \
 		$(TARGET_DIR)/usr/sbin/hi-cycle
-	$(INSTALL) -D -m 0755 $(WIFI_HICHANNEL_PKGDIR)/files/S99hi-cycle \
-		$(TARGET_DIR)/etc/init.d/S99hi-cycle
+	rm -f $(TARGET_DIR)/etc/init.d/S99hi-cycle
+	$(INSTALL) -D -m 0755 $(WIFI_HICHANNEL_PKGDIR)/files/S39hi-cycle \
+		$(TARGET_DIR)/etc/init.d/S39hi-cycle
 	$(INSTALL) -D -m 0755 $(WIFI_HICHANNEL_PKGDIR)/files/S06camera-first \
 		$(TARGET_DIR)/etc/init.d/S06camera-first
 	$(INSTALL) -D -m 0755 $(WIFI_HICHANNEL_PKGDIR)/files/S30recorder-ready \

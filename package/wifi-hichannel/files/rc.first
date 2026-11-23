@@ -4,7 +4,7 @@
 # needed for that runs afterwards in the usual numerical order.
 S01syslogd
 S05gpio
-# SD controller: the card needs about 1.8 s to appear after this
+# SD controller: the card is usable about 0.5 s after this
 S09mmc
 # Wi-Fi driver, loaded in the background; also sets the clock from the chip
 S10wireless

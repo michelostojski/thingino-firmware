@@ -12,7 +12,8 @@ STATE=/tmp/hi-cycle.state
 LOG=/tmp/hi-cycle.log
 
 enabled=0            # 1 = go back to sleep after the awake window
-awake=120            # seconds to stay up after a wake on battery
+awake=120            # seconds to stay up on battery, counted from the start
+                     #     of the system (not from the report)
 sleep_on_charger=0   # 1 = sleep even with the charger connected
 min_level=0          # below this battery level (percent) sleep immediately
 send2mqtt=0          # 1 = publish the state with Thingino's send2mqtt
@@ -40,6 +41,10 @@ read_state() {
 	. "$STATE"
 }
 
+# one instance per boot
+[ -e /tmp/hi-cycle.pid ] && kill -0 "$(cat /tmp/hi-cycle.pid)" 2>/dev/null && exit 0
+echo $$ >/tmp/hi-cycle.pid
+
 # hinl up (from S38wpa_supplicant) must be finished: one talker at a time
 i=0
 while pidof hinl >/dev/null && [ $i -lt 60 ]; do sleep 1; i=$((i + 1)); done
@@ -52,8 +57,15 @@ log "wake_reason=$wake_reason charger=$charger level=$battery_level mv=$battery_
 
 json="{\"wake_reason\":$wake_reason,\"charger\":$charger,\"battery_level\":$battery_level,\"battery_mv\":$battery_mv}"
 if [ "$send2mqtt" = 1 ] && command -v send2mqtt >/dev/null 2>&1; then
-	if send2mqtt -t "$mqtt_topic/state" -m "$json" >/dev/null 2>&1; then
-		log "state published (send2mqtt)"
+	# this runs while the network scripts are still starting: try a few times
+	n=0
+	until send2mqtt -t "$mqtt_topic/state" -m "$json" >/dev/null 2>&1; do
+		n=$((n + 1))
+		[ $n -ge 5 ] && break
+		sleep 1
+	done
+	if [ $n -lt 5 ]; then
+		log "state published (send2mqtt, try $((n + 1)))"
 	else
 		log "send2mqtt failed"
 	fi
@@ -80,8 +92,13 @@ if [ "$enabled" != 1 ]; then
 fi
 
 if [ "$battery_level" -ge "$min_level" ]; then
-	log "awake for ${awake}s"
-	sleep "$awake"
+	# the awake window counts from the start of the system; keep at least
+	# 2 s after the report so it has left before power is cut
+	up=$(cut -d. -f1 /proc/uptime)
+	rest=$((awake - up))
+	[ "$rest" -lt 2 ] && rest=2
+	log "awake until ${awake}s after start (${rest}s more)"
+	sleep "$rest"
 else
 	log "battery below ${min_level}%, sleeping now"
 fi
