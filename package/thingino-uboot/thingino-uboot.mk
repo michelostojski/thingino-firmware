@@ -155,6 +155,18 @@ UBOOT_PRE_BUILD_HOOKS += THINGINO_UBOOT_ENABLE_LZO
 endif
 endif
 
+# Direct kernel start from the first boot stage after a power-on (U-Boot
+# patch 0008). Off at run time until the environment sets "falcon".
+ifeq ($(BR2_PACKAGE_THINGINO_UBOOT_FALCON),y)
+ifneq ($(BR2_THINGINO_UBOOT_VERSION_2013_07),y)
+define THINGINO_UBOOT_ENABLE_FALCON
+	$(call KCONFIG_ENABLE_OPT,CONFIG_SPL_T31_FALCON,$(@D)/.config)
+	$(UBOOT_KCONFIG_MAKE) olddefconfig
+endef
+UBOOT_PRE_BUILD_HOOKS += THINGINO_UBOOT_ENABLE_FALCON
+endif
+endif
+
 # Drop the on-chip wired-Ethernet driver (DesignWare GMAC + PHY) when the board has no wired Ethernet.
 ifneq ($(BR2_ETHERNET),y)
 ifneq ($(BR2_THINGINO_UBOOT_VERSION_2013_07),y)

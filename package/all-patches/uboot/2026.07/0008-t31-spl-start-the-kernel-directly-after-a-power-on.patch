@@ -1,0 +1,486 @@
+t31: spl: start the kernel directly after a power-on
+
+A battery camera has its SoC powered off between two events, so each
+event pays for the whole chain: TPL, SPL, U-Boot proper, kernel.
+
+Add a loader to the T31 SPL that runs before the normal SPI loader and
+can read an LZO packed kernel uImage from SPI-NOR, unpack it and start
+it without loading U-Boot proper. It does nothing until the environment
+asks for it: "falcon=1" enables it, "falcon=dry" makes it do and report
+everything except the start, and "falcon_args" holds the kernel command
+line. The environment partition is read and checked directly, the SPL
+has no environment support.
+
+Only a power-on takes the direct path. CPM_CPPSR keeps its value across
+a reset and loses it with the supply; the loader writes a mark there
+before it starts the kernel and the vendor kernel leaves 0x101 there,
+so a reboot, a panic or a watchdog reset finds one of the two and loads
+U-Boot proper, with its SD card update and its prompt. A character
+waiting on the console UART does the same.
+
+The SPL image, its stack and its early heap sit inside the range the
+kernel is unpacked to, so the kernel is unpacked to a scratch address
+and moved into place by a small position independent routine that is
+copied out of the way first.
+
+U-Boot proper gets the same code as the command "falcon" (dry run) and
+"falcon go", so that it can be tried from the prompt before an SPL
+carrying it is written to the flash.
+
+diff -ruN a/arch/mips/mach-xburst/t31/Kconfig b/arch/mips/mach-xburst/t31/Kconfig
+--- a/arch/mips/mach-xburst/t31/Kconfig	2026-11-24 08:15:35.455025270 +0000
++++ b/arch/mips/mach-xburst/t31/Kconfig	2026-11-24 08:18:18.928759770 +0000
+@@ -18,6 +18,29 @@
+ 	  build can be booted without touching the NOR flash. For
+ 	  development only; the production image uses the SFC-NOR SPL.
+ 
++config SPL_T31_FALCON
++	bool "T31 SPL: start the kernel directly after a power-on"
++	depends on SPL && SPL_SPI_LOAD && !SPL_MMC
++	select SPL_LZO
++	select LZO
++	help
++	  Let the SPL read an LZO packed kernel uImage from SPI-NOR and
++	  start it without loading U-Boot proper, for boards whose SoC is
++	  powered off between two events (battery cameras).
++
++	  It is off until the environment asks for it: "falcon=1" enables
++	  it, "falcon=dry" makes the SPL do and report everything but the
++	  start itself, and "falcon_args" holds the kernel command line.
++	  Only a power-on takes the direct path; a reset of any kind, or a
++	  key held on the console, loads U-Boot proper as usual.
++
++config SPL_T31_FALCON_KERNEL_OFFS
++	hex "T31 SPL: offset of the kernel image in SPI-NOR"
++	depends on SPL_T31_FALCON
++	default 0x70000
++	help
++	  Offset of the kernel partition, which holds a legacy uImage.
++
+ config SYS_SOC
+ 	default "t31"
+ 
+diff -ruN a/arch/mips/mach-xburst/t31/Makefile b/arch/mips/mach-xburst/t31/Makefile
+--- a/arch/mips/mach-xburst/t31/Makefile	2026-11-24 08:15:35.455003777 +0000
++++ b/arch/mips/mach-xburst/t31/Makefile	2026-11-24 08:18:18.915912802 +0000
+@@ -15,4 +15,6 @@
+ obj-y	+= tpl.o
+ else
+ obj-$(CONFIG_XPL_BUILD)	+= soc.o
++# SPL: direct kernel start; U-Boot proper: the same code as the command "falcon"
++obj-$(CONFIG_SPL_T31_FALCON)	+= falcon.o falcon_stub.o
+ endif
+diff -ruN a/arch/mips/mach-xburst/t31/falcon.c b/arch/mips/mach-xburst/t31/falcon.c
+--- a/arch/mips/mach-xburst/t31/falcon.c	1970-01-01 00:00:00.000000000 +0000
++++ b/arch/mips/mach-xburst/t31/falcon.c	2026-11-24 08:19:18.839576376 +0000
+@@ -0,0 +1,356 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * Ingenic T31 SPL: start the Linux kernel directly after a power-on
++ *
++ * A battery camera has its SoC powered off between two events, so every
++ * event pays for the whole boot chain. This loader runs before the normal
++ * SPI loader and, when asked to through the environment, reads the kernel
++ * from SPI-NOR, unpacks it and starts it without loading U-Boot proper.
++ *
++ * It is driven by two environment variables, read straight from the
++ * environment partition (the SPL has no environment support):
++ *
++ *   falcon       unset or 0: do nothing
++ *                dry: do everything except starting the kernel, report on
++ *                     the console, then load U-Boot proper as usual
++ *                1:   start the kernel directly after a power-on
++ *   falcon_args  the kernel command line, e.g. a copy of /proc/cmdline
++ *
++ * Only a power-on takes the direct path. CPM_CPPSR is a scratch register
++ * that keeps its value across a reset and loses it with the supply. This
++ * loader writes a mark to it before it starts the kernel, and the vendor
++ * kernel leaves 0x101 there, so finding either value means the SoC has
++ * already started once since power came back: a reboot, a panic or a
++ * watchdog reset. Those go through U-Boot proper, which keeps its SD card
++ * update and its prompt reachable. A character waiting on the console
++ * UART does the same, and is tested before anything else.
++ *
++ * The SPL image, its stack and its early heap all sit inside the range
++ * the kernel is unpacked to, so the kernel is unpacked to a scratch
++ * address first and moved into place by a small position independent
++ * routine copied out of the way (falcon_stub.S).
++ *
++ * U-Boot proper gets the same code as the command "falcon", to try it out
++ * from the prompt: "falcon" is the dry run, "falcon go" starts the kernel.
++ */
++
++#include <command.h>
++#include <config.h>
++#include <cpu_func.h>
++#include <malloc.h>
++#include <spi.h>
++#include <spi_flash.h>
++#include <spl.h>
++#include <stdio.h>
++#include <asm/io.h>
++#include <linux/errno.h>
++#include <linux/kernel.h>
++#include <linux/lzo.h>
++#include <linux/string.h>
++#include <mach/t31.h>
++
++#define CPM_CPPSR		0x34
++#define CPM_CPSPPR		0x38
++#define CPSPPR_UNLOCK		0x5a5a
++
++#define FALCON_MARK		0x46414c43	/* "FALC" */
++#define LINUX_MARK		0x00000101	/* left by the vendor kernel */
++
++#define UART_LSR		0x14
++#define UART_LSR_DR		0x01
++
++/* legacy uImage header, all fields big endian */
++#define UIMAGE_MAGIC		0x27051956
++#define UIMAGE_HDR_SIZE		64
++#define UIMAGE_OS_LINUX		5
++#define UIMAGE_ARCH_MIPS	5
++#define UIMAGE_TYPE_KERNEL	2
++#define UIMAGE_COMP_LZO		4
++
++#define FALCON_KERNEL_MAX	0x400000	/* packed */
++#define FALCON_UNPACK_MAX	0x800000
++
++/*
++ * Scratch memory: above the unpacked kernel and the SPL heap (0x80800000,
++ * 4 MiB), far below U-Boot proper once it has moved to the top of the RAM.
++ */
++#define FALCON_PARAM_ADDR	0x80c00000	/* arguments for the kernel */
++#define FALCON_STUB_ADDR	0x80c0e000	/* copy of the move routine */
++#define FALCON_LOAD_ADDR	0x80d00000	/* packed image from flash */
++#define FALCON_UNPACK_ADDR	0x81200000	/* unpacked kernel */
++
++#define FALCON_CMDLINE_MAX	1024
++
++struct falcon_params {
++	u32 entry;
++	u32 argc;
++	u32 argv;
++	u32 envp;
++	u32 argv_tab[2];
++	u32 envp_tab[1];
++	char cmdline[FALCON_CMDLINE_MAX];
++};
++
++extern char t31_falcon_stub[], t31_falcon_stub_end[];
++
++typedef void __noreturn (*falcon_stub_t)(ulong dst, ulong src, ulong src_end,
++					 ulong params);
++
++static u32 be32(const u8 *p)
++{
++	return ((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | p[3];
++}
++
++/* zlib CRC-32; kept local so that the SPL needs no extra library option */
++static int falcon_crc32(const u8 *p, size_t len, u32 *out)
++{
++	static u32 *tab;
++	u32 c;
++	int i, k;
++
++	if (!tab) {
++		tab = malloc(256 * sizeof(u32));
++		if (!tab)
++			return -ENOMEM;
++		for (i = 0; i < 256; i++) {
++			c = i;
++			for (k = 0; k < 8; k++)
++				c = (c & 1) ? 0xedb88320 ^ (c >> 1) : c >> 1;
++			tab[i] = c;
++		}
++	}
++
++	c = 0xffffffff;
++	while (len--)
++		c = tab[(c ^ *p++) & 0xff] ^ (c >> 8);
++	*out = ~c;
++
++	return 0;
++}
++
++/* Find "name=value" in the environment's list of strings */
++static const char *falcon_env_get(const char *env, size_t size,
++				  const char *name)
++{
++	const char *p = env, *end = env + size;
++	size_t n = strlen(name);
++
++	while (p < end && *p) {
++		size_t l = strnlen(p, end - p);
++
++		if (l > n && p[n] == '=' && !strncmp(p, name, n))
++			return p + n + 1;
++		p += l + 1;
++	}
++
++	return NULL;
++}
++
++/*
++ * A character waiting on the console UART. The console set-up has just
++ * emptied the receiver, so a key held down may only show up at the second
++ * test, made after the kernel has been read and unpacked.
++ */
++static bool falcon_key(void)
++{
++	if (!(readb((void __iomem *)(UART1_BASE + UART_LSR)) & UART_LSR_DR))
++		return false;
++
++	puts("falcon: key on the console, skipped\n");
++
++	return true;
++}
++
++enum falcon_how {
++	FALCON_AUTO,	/* SPL: as the environment and the start type say */
++	FALCON_DRY,	/* command: everything but the start */
++	FALCON_GO,	/* command: start the kernel */
++};
++
++static int falcon_run(enum falcon_how how)
++{
++	const size_t env_hdr = IS_ENABLED(CONFIG_SYS_REDUNDAND_ENVIRONMENT) ?
++			       5 : 4;
++	struct falcon_params *prm = (struct falcon_params *)FALCON_PARAM_ADDR;
++	u8 *img = (u8 *)FALCON_LOAD_ADDR;
++	u8 *dst = (u8 *)FALCON_UNPACK_ADDR;
++	const char *mode, *args;
++	struct spi_flash *flash;
++	u32 cppsr, crc, want, size, load, entry;
++	size_t dlen, stub_len;
++	bool dry, restart;
++	char *env;
++	int ret;
++
++	/* The way out: a key held on the console skips all that follows */
++	if (how == FALCON_AUTO && falcon_key())
++		return -ECANCELED;
++
++	cppsr = readl((void __iomem *)(CPM_BASE + CPM_CPPSR));
++	restart = cppsr == FALCON_MARK || cppsr == LINUX_MARK;
++
++	flash = spi_flash_probe(CONFIG_SF_DEFAULT_BUS, CONFIG_SF_DEFAULT_CS,
++				CONFIG_SF_DEFAULT_SPEED, CONFIG_SF_DEFAULT_MODE);
++	if (!flash)
++		return -ENODEV;
++
++	env = malloc(CONFIG_ENV_SIZE + 1);
++	if (!env)
++		return -ENOMEM;
++	ret = spi_flash_read(flash, CONFIG_ENV_OFFSET, CONFIG_ENV_SIZE, env);
++	if (ret)
++		return ret;
++	env[CONFIG_ENV_SIZE] = 0;
++
++	ret = falcon_crc32((u8 *)env + env_hdr, CONFIG_ENV_SIZE - env_hdr,
++			   &crc);
++	if (ret)
++		return ret;
++	memcpy(&want, env, sizeof(want));
++	if (crc != want)
++		return -EBADMSG;
++
++	if (how == FALCON_AUTO) {
++		mode = falcon_env_get(env + env_hdr,
++				      CONFIG_ENV_SIZE - env_hdr, "falcon");
++		if (!mode || !strcmp(mode, "0"))
++			return -ENOENT;
++		dry = !strcmp(mode, "dry");
++		if (!dry && strcmp(mode, "1"))
++			return -ENOENT;
++	} else {
++		dry = how == FALCON_DRY;
++	}
++
++	printf("falcon: %s, CPPSR %08x (%s)\n", dry ? "dry run" : "on", cppsr,
++	       restart ? "restart" : "power-on");
++	if (how == FALCON_AUTO && !dry && restart)
++		return -EAGAIN;
++
++	args = falcon_env_get(env + env_hdr, CONFIG_ENV_SIZE - env_hdr,
++			      "falcon_args");
++	if (!args || strlen(args) >= FALCON_CMDLINE_MAX) {
++		puts("falcon: no usable falcon_args\n");
++		if (!dry)
++			return -EINVAL;
++		args = "";
++	}
++
++	ret = spi_flash_read(flash, CONFIG_SPL_T31_FALCON_KERNEL_OFFS,
++			     UIMAGE_HDR_SIZE, img);
++	if (ret)
++		return ret;
++	size = be32(img + 12);
++	load = be32(img + 16);
++	entry = be32(img + 20);
++	want = be32(img + 24);
++	if (be32(img) != UIMAGE_MAGIC || img[28] != UIMAGE_OS_LINUX ||
++	    img[29] != UIMAGE_ARCH_MIPS || img[30] != UIMAGE_TYPE_KERNEL ||
++	    img[31] != UIMAGE_COMP_LZO || !size || size > FALCON_KERNEL_MAX) {
++		puts("falcon: no LZO packed kernel image\n");
++		return -ENOEXEC;
++	}
++
++	ret = spi_flash_read(flash,
++			     CONFIG_SPL_T31_FALCON_KERNEL_OFFS + UIMAGE_HDR_SIZE,
++			     size, img + UIMAGE_HDR_SIZE);
++	if (ret)
++		return ret;
++	if (dry)
++		printf("falcon: read %u bytes\n", size);
++
++	ret = falcon_crc32(img + UIMAGE_HDR_SIZE, size, &crc);
++	if (ret)
++		return ret;
++	if (crc != want) {
++		puts("falcon: bad kernel checksum\n");
++		return -EBADMSG;
++	}
++	if (dry)
++		puts("falcon: checksum good\n");
++
++	dlen = FALCON_UNPACK_MAX;
++	ret = lzop_decompress(img + UIMAGE_HDR_SIZE, size, dst, &dlen);
++	if (ret) {
++		printf("falcon: unpack error %d\n", ret);
++		return -EIO;
++	}
++	dlen = ALIGN(dlen, 4);
++
++	/* The kernel must land in RAM, below everything used here */
++	if (load < 0x80010000 || load + dlen > FALCON_PARAM_ADDR ||
++	    entry < load || entry >= load + dlen) {
++		puts("falcon: unexpected load address\n");
++		return -ENOEXEC;
++	}
++
++	stub_len = t31_falcon_stub_end - t31_falcon_stub;
++	if (dry) {
++		printf("falcon: unpacked %u bytes, load %08x, entry %08x, stub %u\n",
++		       (u32)dlen, load, entry, (u32)stub_len);
++		printf("falcon: args: %s\n", args);
++		puts("falcon: dry run done\n");
++		return -EAGAIN;
++	}
++
++	if (how == FALCON_AUTO && falcon_key())
++		return -ECANCELED;
++
++	/* The vendor kernel reads argc and argv only and joins argv[1..] */
++	memset(prm, 0, sizeof(*prm));
++	strcpy(prm->cmdline, args);
++	prm->argv_tab[1] = (u32)(ulong)prm->cmdline;
++	prm->entry = entry;
++	prm->argc = 2;
++	prm->argv = (u32)(ulong)prm->argv_tab;
++	prm->envp = (u32)(ulong)prm->envp_tab;
++
++	memcpy((void *)FALCON_STUB_ADDR, t31_falcon_stub, stub_len);
++	flush_cache(FALCON_STUB_ADDR, stub_len);
++
++	/* From here on a reset goes to U-Boot proper */
++	writel(CPSPPR_UNLOCK, (void __iomem *)(CPM_BASE + CPM_CPSPPR));
++	writel(FALCON_MARK, (void __iomem *)(CPM_BASE + CPM_CPPSR));
++	writel(0, (void __iomem *)(CPM_BASE + CPM_CPSPPR));
++
++	puts("falcon: starting the kernel\n");
++
++	((falcon_stub_t)FALCON_STUB_ADDR)(load, FALCON_UNPACK_ADDR,
++					  FALCON_UNPACK_ADDR + dlen,
++					  FALCON_PARAM_ADDR);
++}
++
++#ifdef CONFIG_XPL_BUILD
++static int t31_falcon_load(struct spl_image_info *spl_image,
++			   struct spl_boot_device *bootdev)
++{
++	return falcon_run(FALCON_AUTO);
++}
++
++/* Priority 0: tried before the normal SPI loader (priority 1) */
++SPL_LOAD_IMAGE_METHOD("falcon", 0, BOOT_DEVICE_SPI, t31_falcon_load);
++#else
++static int do_falcon(struct cmd_tbl *cmdtp, int flag, int argc,
++		     char *const argv[])
++{
++	enum falcon_how how = FALCON_DRY;
++	int ret;
++
++	if (argc > 2 || (argc == 2 && strcmp(argv[1], "go")))
++		return CMD_RET_USAGE;
++	if (argc == 2)
++		how = FALCON_GO;
++
++	ret = falcon_run(how);
++	if (ret != -EAGAIN)
++		printf("falcon: error %d\n", ret);
++
++	return ret == -EAGAIN ? CMD_RET_SUCCESS : CMD_RET_FAILURE;
++}
++
++U_BOOT_CMD(falcon, 2, 0, do_falcon,
++	   "direct kernel start, as the SPL does it after a power-on",
++	   "     - read, check and unpack the kernel, report, do not start it\n"
++	   "falcon go  - the same, then start the kernel"
++);
++#endif
+diff -ruN a/arch/mips/mach-xburst/t31/falcon_stub.S b/arch/mips/mach-xburst/t31/falcon_stub.S
+--- a/arch/mips/mach-xburst/t31/falcon_stub.S	1970-01-01 00:00:00.000000000 +0000
++++ b/arch/mips/mach-xburst/t31/falcon_stub.S	2026-11-24 08:16:24.215405843 +0000
+@@ -0,0 +1,50 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++/*
++ * Ingenic T31 SPL: move an unpacked kernel into place and start it
++ *
++ * The kernel's load range covers the SPL image, its stack and its early
++ * heap, so the move cannot be done by SPL code running in place. falcon.c
++ * copies this routine out of the way and calls the copy. It uses no stack,
++ * no data and no absolute address, and never returns.
++ *
++ *   a0  destination (the kernel's load address)
++ *   a1  source, word aligned
++ *   a2  end of the source, word aligned, above a1
++ *   a3  pointer to four words: entry, then the kernel's a0, a1 and a2
++ */
++
++#include <asm/regdef.h>
++
++#define HIT_INVALIDATE_I	0x10
++#define HIT_WRITEBACK_INV_D	0x15
++#define CACHE_LINE		32
++
++	.set	noreorder
++	.text
++	.align	2
++	.globl	t31_falcon_stub
++	.globl	t31_falcon_stub_end
++t31_falcon_stub:
++	move	t0, a0
++1:	lw	t1, 0(a1)
++	addiu	a1, a1, 4
++	sw	t1, 0(t0)
++	bne	a1, a2, 1b
++	 addiu	t0, t0, 4
++
++	/* write the copy back to RAM and drop any stale instructions */
++2:	cache	HIT_WRITEBACK_INV_D, 0(a0)
++	cache	HIT_INVALIDATE_I, 0(a0)
++	addiu	a0, a0, CACHE_LINE
++	sltu	t1, a0, t0
++	bnez	t1, 2b
++	 nop
++	sync
++
++	lw	t9, 0(a3)
++	lw	a0, 4(a3)
++	lw	a1, 8(a3)
++	lw	a2, 12(a3)
++	jr	t9
++	 move	a3, zero
++t31_falcon_stub_end:

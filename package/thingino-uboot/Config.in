@@ -24,6 +24,18 @@ config BR2_PACKAGE_THINGINO_UBOOT_SD_ENABLE
 config BR2_PACKAGE_THINGINO_UBOOT_ETH_ENABLE
 	bool
 
+config BR2_PACKAGE_THINGINO_UBOOT_FALCON
+	bool "Direct kernel start after a power-on (T31, SPI NOR)"
+	help
+	  Build the first boot stage (SPL) so that it can start an LZO
+	  packed kernel by itself after a power-on, without loading
+	  U-Boot proper. Meant for battery cameras, whose SoC is powered
+	  off between two events. Needs the kernel packed with LZO.
+
+	  It stays off until the U-Boot environment sets "falcon=1" and
+	  "falcon_args" (the kernel command line). A reboot, or a key
+	  held on the serial console, still loads U-Boot proper.
+
 config BR2_PACKAGE_THINGINO_UBOOT_ENABLE_BAR
 	bool "Enable SPI Flash BAR"
 	help
