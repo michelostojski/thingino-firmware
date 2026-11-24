@@ -25,7 +25,8 @@ copied out of the way first.
 
 U-Boot proper gets the same code as the command "falcon" (dry run) and
 "falcon go", so that it can be tried from the prompt before an SPL
-carrying it is written to the flash.
+carrying it is written to the flash. "falcon spl" runs an SPL image
+loaded to its link address, the way the TPL does, for the same purpose.
 
 diff -ruN a/arch/mips/mach-xburst/t31/Kconfig b/arch/mips/mach-xburst/t31/Kconfig
 --- a/arch/mips/mach-xburst/t31/Kconfig	2026-11-24 08:15:35.455025270 +0000
@@ -72,8 +73,8 @@ diff -ruN a/arch/mips/mach-xburst/t31/Makefile b/arch/mips/mach-xburst/t31/Makef
  endif
 diff -ruN a/arch/mips/mach-xburst/t31/falcon.c b/arch/mips/mach-xburst/t31/falcon.c
 --- a/arch/mips/mach-xburst/t31/falcon.c	1970-01-01 00:00:00.000000000 +0000
-+++ b/arch/mips/mach-xburst/t31/falcon.c	2026-11-24 08:19:18.839576376 +0000
-@@ -0,0 +1,356 @@
++++ b/arch/mips/mach-xburst/t31/falcon.c	2026-11-24 11:25:53.540333021 +0000
+@@ -0,0 +1,369 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Ingenic T31 SPL: start the Linux kernel directly after a power-on
@@ -107,7 +108,9 @@ diff -ruN a/arch/mips/mach-xburst/t31/falcon.c b/arch/mips/mach-xburst/t31/falco
 + * routine copied out of the way (falcon_stub.S).
 + *
 + * U-Boot proper gets the same code as the command "falcon", to try it out
-+ * from the prompt: "falcon" is the dry run, "falcon go" starts the kernel.
++ * from the prompt: "falcon" is the dry run, "falcon go" starts the kernel,
++ * and "falcon spl" runs an SPL image loaded to memory, to try a new SPL
++ * before it is written to the flash.
 + */
 +
 +#include <command.h>
@@ -412,6 +415,16 @@ diff -ruN a/arch/mips/mach-xburst/t31/falcon.c b/arch/mips/mach-xburst/t31/falco
 +	enum falcon_how how = FALCON_DRY;
 +	int ret;
 +
++	/*
++	 * Run an SPL image that was loaded to its link address, the way the
++	 * TPL does, to try a new SPL before it is written to the flash.
++	 */
++	if (argc == 2 && !strcmp(argv[1], "spl")) {
++		puts("falcon: starting the SPL from memory\n");
++		flush_cache(CONFIG_SPL_TEXT_BASE, CONFIG_SPL_MAX_SIZE);
++		((void (*)(void))(CONFIG_SPL_TEXT_BASE + 0x800))();
++	}
++
 +	if (argc > 2 || (argc == 2 && strcmp(argv[1], "go")))
 +		return CMD_RET_USAGE;
 +	if (argc == 2)
@@ -427,7 +440,8 @@ diff -ruN a/arch/mips/mach-xburst/t31/falcon.c b/arch/mips/mach-xburst/t31/falco
 +U_BOOT_CMD(falcon, 2, 0, do_falcon,
 +	   "direct kernel start, as the SPL does it after a power-on",
 +	   "     - read, check and unpack the kernel, report, do not start it\n"
-+	   "falcon go  - the same, then start the kernel"
++	   "falcon go  - the same, then start the kernel\n"
++	   "falcon spl - run the SPL image loaded at its link address"
 +);
 +#endif
 diff -ruN a/arch/mips/mach-xburst/t31/falcon_stub.S b/arch/mips/mach-xburst/t31/falcon_stub.S
