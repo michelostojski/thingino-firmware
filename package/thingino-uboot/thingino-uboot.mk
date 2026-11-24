@@ -168,6 +168,24 @@ UBOOT_PRE_BUILD_HOOKS += THINGINO_UBOOT_DISABLE_WIRED_ETH
 endif
 endif
 
+# A T31 board without a USB OTG data port: disable the USB node in this
+# board's build copy of the leaf .dts. board_init() then skips the host PHY
+# bring-up (U-Boot patch 0007), whose fixed delays cost about 0.3 s on every
+# start. Limited to the T31 device trees, where the node has the label "otg".
+ifneq ($(BR2_PACKAGE_THINGINO_KOPT_DWC2_OTG),y)
+ifneq ($(BR2_THINGINO_UBOOT_VERSION_2013_07),y)
+define THINGINO_UBOOT_DISABLE_OTG_DT
+	@DT=$$(sed -n 's/^CONFIG_DEFAULT_DEVICE_TREE="\(.*\)"/\1/p' $(@D)/.config); \
+	case "$$DT" in t31*) ;; *) exit 0 ;; esac; \
+	f=$(@D)/arch/mips/dts/$$DT.dts; \
+	[ -f $$f ] || exit 0; \
+	grep -q 'thingino: no USB data port' $$f || \
+		printf '\n/* thingino: no USB data port on this board */\n&otg { status = "disabled"; };\n' >> $$f
+endef
+UBOOT_PRE_BUILD_HOOKS += THINGINO_UBOOT_DISABLE_OTG_DT
+endif
+endif
+
 # Drop the USB-Ethernet host drivers when the board has no USB OTG data port (no dongle possible).
 ifneq ($(BR2_PACKAGE_THINGINO_KOPT_DWC2_OTG),y)
 ifneq ($(BR2_THINGINO_UBOOT_VERSION_2013_07),y)

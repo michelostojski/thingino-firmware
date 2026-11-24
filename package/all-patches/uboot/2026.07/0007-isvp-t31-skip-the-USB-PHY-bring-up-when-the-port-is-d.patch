@@ -1,0 +1,30 @@
+isvp-t31: skip the USB PHY bring-up when the port is disabled
+
+board_init() brings up the USB OTG PHY for host mode on every start,
+whenever the usb@13500000 node exists and is in host mode, even if the
+node is disabled. The sequence has fixed delays of about 161 ms, and
+with this board's timer running at half speed (a 3 s boot delay lasts
+6 s) it takes 0.32 s: the time between "DRAM:" and "Core:" on the
+console was 0.333 s and is 0.011 s without the call.
+
+Only run it when the node is enabled, so that a board without a USB
+data port can switch it off in its device tree.
+
+--- a/board/ingenic/isvp-t31/isvp-t31.c	2026-11-24 05:42:49.576032853 +0000
++++ b/board/ingenic/isvp-t31/isvp-t31.c	2026-11-24 05:42:49.627688018 +0000
+@@ -226,11 +226,14 @@
+ 	 * SRBC core reset / UTMI_RST staging leaves the PHY mid-host
+ 	 * and the gadget then fails to enumerate; the dwc2_udc_otg
+ 	 * weak hook otg_phy_init() does the device PHY init instead.
++	 *
++	 * A board without a USB data port disables the node: skip the
++	 * bring-up there, its fixed delays cost about 0.3 s on every start.
+ 	 */
+ 	{
+ 		ofnode otg = ofnode_path("/usb@13500000");
+ 
+-		if (ofnode_valid(otg) &&
++		if (ofnode_valid(otg) && ofnode_is_enabled(otg) &&
+ 		    usb_get_dr_mode(otg) == USB_DR_MODE_HOST)
+ 			t31_usb_phy_init();
+ 	}
