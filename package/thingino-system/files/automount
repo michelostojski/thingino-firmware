@@ -27,9 +27,17 @@ run_once_flag="${run_once%.sh}.done"
 #	logger -p daemon.info -t automount[$$] -s "$1"
 #}
 
+# Remove the mount point directory, and nothing else: rmdir only removes an
+# empty directory and refuses a mounted one. This used to be "rm -r", which
+# deletes the whole card if something is mounted there - and that happens
+# when two instances run for the same partition at once (the kernel hotplug
+# event and the "mdev -s" scan of S30mdev): the one whose mount fails with
+# "Device or resource busy" then cleaned up the card the other had mounted.
 cleanup() {
 	if [ -d "$mount_point" ]; then
-		if rm -r "$mount_point"; then
+		if grep -qs " $mount_point " /proc/mounts; then
+			echo -c 240 -e "- $mount_point is in use, left in place"
+		elif rmdir "$mount_point"; then
 			echo -c 240 -e "- Removed mount point $mount_point"
 		else
 			echo -c 142 -e "Failed to remove mount point $mount_point" >&2
@@ -140,10 +148,28 @@ do_run_once() {
 	fi
 }
 
+# One instance at a time per partition; mkdir is atomic. A second instance for
+# the same event waits for the first, at most 10 s.
+lock="/run/automount.$MDEV.lock"
+n=0
+while ! mkdir "$lock" 2>/dev/null; do
+	n=$((n + 1))
+	[ "$n" -ge 100 ] && break
+	sleep 0.1
+done
+trap 'rmdir "$lock" 2>/dev/null' EXIT
+
 case "$ACTION" in
 	add | "")
-		do_umount
-		do_mount
+		# Already mounted in the right place (the card was there before
+		# "mdev -s" scanned it): nothing to do. Unmounting here would
+		# kill whatever is writing to the card and mount it again.
+		if grep -qs "^$device_node $mount_point " /proc/mounts; then
+			echo -c 240 -e "- $device_node is already mounted on $mount_point"
+		else
+			do_umount
+			do_mount
+		fi
 		;;
 	remove)
 		do_umount
