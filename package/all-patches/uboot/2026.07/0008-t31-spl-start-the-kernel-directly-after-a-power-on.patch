@@ -23,6 +23,10 @@ kernel is unpacked to, so the kernel is unpacked to a scratch address
 and moved into place by a small position independent routine that is
 copied out of the way first.
 
+To try the direct start without committing to it, set falcon=dry, write
+"FTRY" (0x46545259) to CPM_CPPSR and reset: the SPL starts the kernel
+directly once. The value survives neither that start nor a power cycle.
+
 U-Boot proper gets the same code as the command "falcon" (dry run) and
 "falcon go", so that it can be tried from the prompt before an SPL
 carrying it is written to the flash. "falcon spl" runs an SPL image
@@ -73,8 +77,8 @@ diff -ruN a/arch/mips/mach-xburst/t31/Makefile b/arch/mips/mach-xburst/t31/Makef
  endif
 diff -ruN a/arch/mips/mach-xburst/t31/falcon.c b/arch/mips/mach-xburst/t31/falcon.c
 --- a/arch/mips/mach-xburst/t31/falcon.c	1970-01-01 00:00:00.000000000 +0000
-+++ b/arch/mips/mach-xburst/t31/falcon.c	2026-11-24 11:25:53.540333021 +0000
-@@ -0,0 +1,369 @@
++++ b/arch/mips/mach-xburst/t31/falcon.c	2026-11-24 13:54:37.912870321 +0000
+@@ -0,0 +1,378 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Ingenic T31 SPL: start the Linux kernel directly after a power-on
@@ -101,6 +105,11 @@ diff -ruN a/arch/mips/mach-xburst/t31/falcon.c b/arch/mips/mach-xburst/t31/falco
 + * watchdog reset. Those go through U-Boot proper, which keeps its SD card
 + * update and its prompt reachable. A character waiting on the console
 + * UART does the same, and is tested before anything else.
++ *
++ * To try the direct start without committing to it, set falcon=dry, write
++ * the value "FTRY" (0x46545259) to CPM_CPPSR and reset: the SPL then starts
++ * the kernel directly once. The value does not survive that start or a
++ * power cycle, so a start that fails costs one power cycle.
 + *
 + * The SPL image, its stack and its early heap all sit inside the range
 + * the kernel is unpacked to, so the kernel is unpacked to a scratch
@@ -134,6 +143,7 @@ diff -ruN a/arch/mips/mach-xburst/t31/falcon.c b/arch/mips/mach-xburst/t31/falco
 +
 +#define FALCON_MARK		0x46414c43	/* "FALC" */
 +#define LINUX_MARK		0x00000101	/* left by the vendor kernel */
++#define FALCON_TRY		0x46545259	/* "FTRY": one direct start */
 +
 +#define UART_LSR		0x14
 +#define UART_LSR_DR		0x01
@@ -257,7 +267,7 @@ diff -ruN a/arch/mips/mach-xburst/t31/falcon.c b/arch/mips/mach-xburst/t31/falco
 +	struct spi_flash *flash;
 +	u32 cppsr, crc, want, size, load, entry;
 +	size_t dlen, stub_len;
-+	bool dry, restart;
++	bool dry, restart, try;
 +	char *env;
 +	int ret;
 +
@@ -267,6 +277,7 @@ diff -ruN a/arch/mips/mach-xburst/t31/falcon.c b/arch/mips/mach-xburst/t31/falco
 +
 +	cppsr = readl((void __iomem *)(CPM_BASE + CPM_CPPSR));
 +	restart = cppsr == FALCON_MARK || cppsr == LINUX_MARK;
++	try = how == FALCON_AUTO && cppsr == FALCON_TRY;
 +
 +	flash = spi_flash_probe(CONFIG_SF_DEFAULT_BUS, CONFIG_SF_DEFAULT_CS,
 +				CONFIG_SF_DEFAULT_SPEED, CONFIG_SF_DEFAULT_MODE);
@@ -297,12 +308,14 @@ diff -ruN a/arch/mips/mach-xburst/t31/falcon.c b/arch/mips/mach-xburst/t31/falco
 +		dry = !strcmp(mode, "dry");
 +		if (!dry && strcmp(mode, "1"))
 +			return -ENOENT;
++		if (try)
++			dry = false;
 +	} else {
 +		dry = how == FALCON_DRY;
 +	}
 +
 +	printf("falcon: %s, CPPSR %08x (%s)\n", dry ? "dry run" : "on", cppsr,
-+	       restart ? "restart" : "power-on");
++	       try ? "one try" : restart ? "restart" : "power-on");
 +	if (how == FALCON_AUTO && !dry && restart)
 +		return -EAGAIN;
 +
