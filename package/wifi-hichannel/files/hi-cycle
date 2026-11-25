@@ -10,6 +10,7 @@
 CONF=/etc/hi-cycle.conf
 STATE=/tmp/hi-cycle.state
 LOG=/tmp/hi-cycle.log
+CARD=/mnt/mmcblk0p1
 
 enabled=0            # 1 = go back to sleep after the awake window
 awake=120            # seconds to stay up on battery, counted from the start
@@ -35,6 +36,20 @@ nosleep() {
 	[ -e /etc/nosleep ] || [ -e /tmp/nosleep ] || [ -e /mnt/mmcblk0p1/nosleep ]
 }
 
+# What the SD card is formatted as: exfat, other or none. The driver that
+# mounts the card keeps the allocation map of an exFAT volume in memory, but
+# on FAT32 it reads the allocation table from its start at the first write
+# after every mount, so each wake gets slower as the card fills (measured:
+# about 1 s with 23 GB used).
+card_format() {
+	dev=$(awk -v m="$CARD" '$2 == m { print $1; exit }' /proc/mounts)
+	[ -n "$dev" ] || { echo none; return; }
+	case "$(dd if="$dev" bs=1 skip=3 count=5 2>/dev/null)" in
+		EXFAT) echo exfat ;;
+		*) echo other ;;
+	esac
+}
+
 read_state() {
 	hinl status >"$STATE.new" 2>/dev/null || return 1
 	mv "$STATE.new" "$STATE"
@@ -53,9 +68,11 @@ if ! read_state; then
 	log "chip did not answer; staying awake"
 	exit 0
 fi
-log "wake_reason=$wake_reason charger=$charger level=$battery_level mv=$battery_mv"
+card=$(card_format)
+log "wake_reason=$wake_reason charger=$charger level=$battery_level mv=$battery_mv card=$card"
+[ "$card" = other ] && log "card is not exFAT: wakes slow down as it fills, reformat it as exFAT"
 
-json="{\"wake_reason\":$wake_reason,\"charger\":$charger,\"battery_level\":$battery_level,\"battery_mv\":$battery_mv}"
+json="{\"wake_reason\":$wake_reason,\"charger\":$charger,\"battery_level\":$battery_level,\"battery_mv\":$battery_mv,\"card\":\"$card\"}"
 if [ "$send2mqtt" = 1 ] && command -v send2mqtt >/dev/null 2>&1; then
 	# this runs while the network scripts are still starting: try a few times
 	n=0
