@@ -23,6 +23,12 @@ kernel is unpacked to, so the kernel is unpacked to a scratch address
 and moved into place by a small position independent routine that is
 copied out of the way first.
 
+"falcon_clkdiv" optionally sets the divider of the SFC source clock for
+the kernel read alone. Nothing checks what the SPL and U-Boot proper
+load, so their rate stays cautious; the kernel is checked against the
+image's checksum and a mismatch falls back to U-Boot proper, so its
+read can run faster. The previous divider is restored after the read.
+
 To try the direct start without committing to it, set falcon=dry, write
 "FTRY" (0x46545259) to CPM_CPPSR and reset: the SPL starts the kernel
 directly once. The value survives neither that start nor a power cycle.
@@ -34,8 +40,8 @@ loaded to its link address, the way the TPL does, for the same purpose.
 
 diff -ruN a/arch/mips/mach-xburst/t31/Kconfig b/arch/mips/mach-xburst/t31/Kconfig
 --- a/arch/mips/mach-xburst/t31/Kconfig	2026-11-24 08:15:35.455025270 +0000
-+++ b/arch/mips/mach-xburst/t31/Kconfig	2026-11-24 08:18:18.928759770 +0000
-@@ -18,6 +18,29 @@
++++ b/arch/mips/mach-xburst/t31/Kconfig	2026-11-25 12:11:02.463388350 +0000
+@@ -18,6 +18,31 @@
  	  build can be booted without touching the NOR flash. For
  	  development only; the production image uses the SFC-NOR SPL.
  
@@ -52,6 +58,8 @@ diff -ruN a/arch/mips/mach-xburst/t31/Kconfig b/arch/mips/mach-xburst/t31/Kconfi
 +	  It is off until the environment asks for it: "falcon=1" enables
 +	  it, "falcon=dry" makes the SPL do and report everything but the
 +	  start itself, and "falcon_args" holds the kernel command line.
++	  "falcon_clkdiv" optionally sets a faster flash clock for the
++	  kernel read, which is checked against the image's checksum.
 +	  Only a power-on takes the direct path; a reset of any kind, or a
 +	  key held on the console, loads U-Boot proper as usual.
 +
@@ -77,8 +85,8 @@ diff -ruN a/arch/mips/mach-xburst/t31/Makefile b/arch/mips/mach-xburst/t31/Makef
  endif
 diff -ruN a/arch/mips/mach-xburst/t31/falcon.c b/arch/mips/mach-xburst/t31/falcon.c
 --- a/arch/mips/mach-xburst/t31/falcon.c	1970-01-01 00:00:00.000000000 +0000
-+++ b/arch/mips/mach-xburst/t31/falcon.c	2026-11-24 13:54:37.912870321 +0000
-@@ -0,0 +1,378 @@
++++ b/arch/mips/mach-xburst/t31/falcon.c	2026-11-25 12:11:20.316132431 +0000
+@@ -0,0 +1,436 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Ingenic T31 SPL: start the Linux kernel directly after a power-on
@@ -105,6 +113,14 @@ diff -ruN a/arch/mips/mach-xburst/t31/falcon.c b/arch/mips/mach-xburst/t31/falco
 + * watchdog reset. Those go through U-Boot proper, which keeps its SD card
 + * update and its prompt reachable. A character waiting on the console
 + * UART does the same, and is tested before anything else.
++ *
++ * falcon_clkdiv, when set, is the divider of the SFC's source clock (the
++ * CGU "ssi" clock, taken from MPLL) used while the kernel is read; the
++ * controller halves that clock again on its way to the flash. The SPL and
++ * U-Boot proper read at a cautious rate because nothing checks what they
++ * load. The kernel read is checked against the image's checksum, and a
++ * mismatch falls back to U-Boot proper, so it can afford to run faster.
++ * The previous divider is put back as soon as the read is done.
 + *
 + * To try the direct start without committing to it, set falcon=dry, write
 + * the value "FTRY" (0x46545259) to CPM_CPPSR and reset: the SPL then starts
@@ -138,6 +154,11 @@ diff -ruN a/arch/mips/mach-xburst/t31/falcon.c b/arch/mips/mach-xburst/t31/falco
 +#include <mach/t31.h>
 +
 +#define CPM_CPPSR		0x34
++#define CPM_SSICDR		0x74
++#define SSICDR_CE		BIT(28)
++#define SSICDR_BUSY		BIT(27)
++#define SSICDR_STOP		BIT(26)
++#define SSICDR_DIV_MASK		0xff
 +#define CPM_CPSPPR		0x38
 +#define CPSPPR_UNLOCK		0x5a5a
 +
@@ -217,6 +238,43 @@ diff -ruN a/arch/mips/mach-xburst/t31/falcon.c b/arch/mips/mach-xburst/t31/falco
 +	return 0;
 +}
 +
++/* A small decimal number; 0 for anything else */
++static u32 falcon_number(const char *p)
++{
++	u32 v = 0;
++
++	if (!p || !*p)
++		return 0;
++	for (; *p; p++) {
++		if (*p < '0' || *p > '9' || v > 1000)
++			return 0;
++		v = v * 10 + (*p - '0');
++	}
++
++	return v;
++}
++
++static void falcon_ssicdr_write(u32 val)
++{
++	void __iomem *reg = (void __iomem *)(CPM_BASE + CPM_SSICDR);
++	int n = 100000;
++
++	writel((val & ~SSICDR_STOP) | SSICDR_CE, reg);
++	while ((readl(reg) & SSICDR_BUSY) && --n)
++		;
++}
++
++/* Set the divider of the SFC source clock, return the previous setting */
++static u32 falcon_sfc_clock(u32 div)
++{
++	u32 old = readl((void __iomem *)(CPM_BASE + CPM_SSICDR));
++
++	if (div >= 4 && div <= 256)
++		falcon_ssicdr_write((old & ~SSICDR_DIV_MASK) | (div - 1));
++
++	return old;
++}
++
 +/* Find "name=value" in the environment's list of strings */
 +static const char *falcon_env_get(const char *env, size_t size,
 +				  const char *name)
@@ -265,7 +323,7 @@ diff -ruN a/arch/mips/mach-xburst/t31/falcon.c b/arch/mips/mach-xburst/t31/falco
 +	u8 *dst = (u8 *)FALCON_UNPACK_ADDR;
 +	const char *mode, *args;
 +	struct spi_flash *flash;
-+	u32 cppsr, crc, want, size, load, entry;
++	u32 cppsr, crc, want, size, load, entry, clkdiv, ssicdr;
 +	size_t dlen, stub_len;
 +	bool dry, restart, try;
 +	char *env;
@@ -343,13 +401,21 @@ diff -ruN a/arch/mips/mach-xburst/t31/falcon.c b/arch/mips/mach-xburst/t31/falco
 +		return -ENOEXEC;
 +	}
 +
++	clkdiv = falcon_number(falcon_env_get(env + env_hdr,
++					      CONFIG_ENV_SIZE - env_hdr,
++					      "falcon_clkdiv"));
++	ssicdr = falcon_sfc_clock(clkdiv);
 +	ret = spi_flash_read(flash,
 +			     CONFIG_SPL_T31_FALCON_KERNEL_OFFS + UIMAGE_HDR_SIZE,
 +			     size, img + UIMAGE_HDR_SIZE);
++	if ((readl((void __iomem *)(CPM_BASE + CPM_SSICDR)) ^ ssicdr) &
++	    SSICDR_DIV_MASK)
++		falcon_ssicdr_write(ssicdr);
 +	if (ret)
 +		return ret;
 +	if (dry)
-+		printf("falcon: read %u bytes\n", size);
++		printf("falcon: read %u bytes, clock divider %u (was %u)\n",
++		       size, clkdiv, (ssicdr & SSICDR_DIV_MASK) + 1);
 +
 +	ret = falcon_crc32(img + UIMAGE_HDR_SIZE, size, &crc);
 +	if (ret)
