@@ -10,7 +10,8 @@ endif
 
 # Rate of the SFC source clock in MHz (CONFIG_SFC_SPEED, kernel default 50).
 # The controller halves it on its way to the flash. From 100 MHz on the
-# driver also delays its sampling point by half a cycle.
+# driver also delays its sampling point by half a cycle, which a T31 needs
+# to read correctly above 50 MHz at the flash.
 ifneq ($(BR2_PACKAGE_THINGINO_KOPT_SFC_SPEED),)
 ifneq ($(BR2_PACKAGE_THINGINO_KOPT_SFC_SPEED),0)
 define THINGINO_KOPT_LINUX_CONFIG_FIXUPS_SFC_SPEED

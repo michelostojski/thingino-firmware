@@ -33,12 +33,13 @@ config BR2_PACKAGE_THINGINO_KOPT_SFC_SPEED
 	  Rate of the clock that feeds the SPI NOR controller of the 3.10
 	  kernel (CONFIG_SFC_SPEED, default 50). The controller halves it,
 	  so the default reads the flash at 25 MHz. From 100 on, the driver
-	  also moves its sampling point by half a cycle.
+	  also delays its sampling point by half a cycle.
 
-	  Measured on a T31 with an XT25F128B read on four lines: 99 (the
-	  divider then gives 100 MHz, 50 MHz at the flash, sampling point
-	  unchanged) reads 2 MiB in 0.14 s instead of 0.24 s with identical
-	  data; 71 MHz at the flash misreads. Check a board before using it:
+	  Measured on a T31 with an XT25F128B read on four lines, by the
+	  checksum of a 6.6 MiB partition: without the delay 50 MHz at the
+	  flash reads correctly and 56 MHz does not; with the delay every
+	  rate tried from 50 to 83 MHz reads correctly. 125 puts the flash
+	  at 62.5 MHz, inside that range. Check a board before using it:
 	  the kernel does not verify what it reads from the flash.
 
 config BR2_PACKAGE_THINGINO_KOPT_SQUASHFS_LZO
