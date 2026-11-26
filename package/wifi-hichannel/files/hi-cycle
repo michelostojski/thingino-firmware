@@ -111,9 +111,12 @@ fi
 if [ "$battery_level" -ge "$min_level" ]; then
 	# the awake window counts from the start of the system; keep at least
 	# 2 s after the report so it has left before power is cut
-	up=$(cut -d. -f1 /proc/uptime)
-	rest=$((awake - up))
-	[ "$rest" -lt 2 ] && rest=2
+	# in tenths of a second: whole seconds kept the camera up to 0.9 s
+	# longer than asked, depending on when the report happened to finish
+	up=$(sed 's/^\([0-9]*\)\.\([0-9]\).*/\1\2/' /proc/uptime)
+	rest=$((awake * 10 - up))
+	[ "$rest" -lt 20 ] && rest=20
+	rest="$((rest / 10)).$((rest % 10))"
 	log "awake until ${awake}s after start (${rest}s more)"
 	sleep "$rest"
 else
