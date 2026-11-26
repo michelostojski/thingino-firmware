@@ -25,6 +25,22 @@ config BR2_PACKAGE_THINGINO_KOPT_SFC_QUAD_READ
 	  option for this: its setup code wrote a wrong value to the
 	  status register of that flash and write protected it.
 
+config BR2_PACKAGE_THINGINO_KOPT_SFC_SPEED
+	int "SFC NOR: source clock in MHz (0 = kernel default)"
+	default 0
+	depends on BR2_PACKAGE_THINGINO_KOPT
+	help
+	  Rate of the clock that feeds the SPI NOR controller of the 3.10
+	  kernel (CONFIG_SFC_SPEED, default 50). The controller halves it,
+	  so the default reads the flash at 25 MHz. From 100 on, the driver
+	  also moves its sampling point by half a cycle.
+
+	  Measured on a T31 with an XT25F128B read on four lines: 99 (the
+	  divider then gives 100 MHz, 50 MHz at the flash, sampling point
+	  unchanged) reads 2 MiB in 0.14 s instead of 0.24 s with identical
+	  data; 71 MHz at the flash misreads. Check a board before using it:
+	  the kernel does not verify what it reads from the flash.
+
 config BR2_PACKAGE_THINGINO_KOPT_SQUASHFS_LZO
 	bool "SquashFS LZO"
 	depends on BR2_PACKAGE_THINGINO_KOPT
