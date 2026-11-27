@@ -25,6 +25,20 @@ config BR2_PACKAGE_THINGINO_KOPT_SFC_QUAD_READ
 	  option for this: its setup code wrote a wrong value to the
 	  status register of that flash and write protected it.
 
+config BR2_PACKAGE_THINGINO_KOPT_KERNEL_PARTITION_KB
+	int "Kernel partition size in KB (0 = default)"
+	default 0
+	help
+	  Size of the kernel partition in the flash layout. 0 keeps the
+	  default: 1600 KB, or 2048 KB with an LZO packed kernel. Set a
+	  larger value when drivers built into the kernel make the image
+	  outgrow that. A multiple of 64.
+
+	  This moves the system and data partitions. A camera already
+	  running with another layout cannot take just a new kernel or
+	  system image: its boot loader variables (mtdparts, kern_size)
+	  and its system partition have to move too.
+
 config BR2_PACKAGE_THINGINO_KOPT_SFC_SPEED
 	int "SFC NOR: source clock in MHz (0 = kernel default)"
 	default 0

@@ -1,0 +1,134 @@
+misc: tx_isp_t31: the Ingenic SDK's T31 image processor driver, built in
+
+The image processor driver of the Ingenic SDK is normally the module
+tx-isp-t31.ko: two small source files and a 1.1 MB part that Ingenic ships
+compiled. This adds CONFIG_TX_ISP_T31_BUILTIN, off by default, to link the
+same files into the kernel, so that a board which cold-starts on every event
+does not read and link that module at every start.
+
+The kernel tree gets the Kconfig entry, the Makefile and tx-isp-builtin.c.
+The SDK's files are copied into drivers/misc/tx_isp_t31 by the firmware
+build (the compiled part as libt31-firmware.o_shipped), together with
+tx-isp-builtin-params.h, which holds the module options the board sets.
+
+tx-isp-builtin.c takes the place of the SDK's tx-isp-module.c:
+- it includes tx-isp-debug.c, so that the options declared static there can
+  be set from the generated header before the driver starts;
+- it gives __this_module the value 0. The compiled part was built for a
+  module and refers to it for the owner fields; built in, the owner is NULL;
+- it starts the driver as a late initcall.
+
+diff --git a/drivers/misc/Kconfig b/drivers/misc/Kconfig
+index aeb2b24..a93c2a7 100644
+--- a/drivers/misc/Kconfig
++++ b/drivers/misc/Kconfig
+@@ -624,4 +624,5 @@ source "drivers/misc/altera-stapl/Kconfig"
+ source "drivers/misc/mei/Kconfig"
+ source "drivers/misc/vmw_vmci/Kconfig"
+ source "drivers/misc/avpu_sdk/Kconfig"
++source "drivers/misc/tx_isp_t31/Kconfig"
+ endmenu
+diff --git a/drivers/misc/Makefile b/drivers/misc/Makefile
+index 88d8844..c8ded13 100644
+--- a/drivers/misc/Makefile
++++ b/drivers/misc/Makefile
+@@ -67,3 +67,4 @@ obj-$(CONFIG_JZ_DES)		+= jz_des/
+ obj-$(CONFIG_RMEM)		+= rmem.o
+ obj-$(CONFIG_PWM_SDK)		+= pwm_sdk.o
+ obj-$(CONFIG_AVPU_SDK)		+= avpu_sdk/
++obj-$(CONFIG_TX_ISP_T31_BUILTIN)	+= tx_isp_t31/
+diff --git a/drivers/misc/tx_isp_t31/Kconfig b/drivers/misc/tx_isp_t31/Kconfig
+new file mode 100644
+index 0000000..5eca1b2
+--- /dev/null
++++ b/drivers/misc/tx_isp_t31/Kconfig
+@@ -0,0 +1,23 @@
++config TX_ISP_T31_BUILTIN
++	bool "T31 image processor (tx-isp) driver from the Ingenic SDK, built in"
++	depends on SOC_T31
++	help
++	  The image processor driver of the Ingenic SDK, normally built as
++	  the module tx-isp-t31.ko: a small open part and a large part that
++	  Ingenic ships already compiled. Built in, the 1.1 MB module does
++	  not have to be read from flash and linked at every start, which
++	  matters on a camera that cold-starts on every event.
++
++	  Only the Kconfig entry, the Makefile and the start-up file
++	  tx-isp-builtin.c live in the kernel tree. The SDK's files
++	  (tx-isp-debug.c, tx-isp-sinfo.c, include/, the compiled part as
++	  libt31-firmware.o_shipped) and the generated
++	  tx-isp-builtin-params.h must be copied into this directory before
++	  the build; the firmware build does that from the ingenic-sdk
++	  package.
++
++	  The options the module takes on its modprobe line are set from
++	  tx-isp-builtin-params.h just before the driver starts.
++
++	  Do not load tx-isp-t31.ko as well. Sensor drivers stay modules
++	  and find the symbols they need in the kernel.
+diff --git a/drivers/misc/tx_isp_t31/Makefile b/drivers/misc/tx_isp_t31/Makefile
+new file mode 100644
+index 0000000..0be3743
+--- /dev/null
++++ b/drivers/misc/tx_isp_t31/Makefile
+@@ -0,0 +1,9 @@
++# Same flags as the Ingenic SDK's own build of the module.
++ccflags-y += -DRELEASE -DUSER_BIT_32 -DKERNEL_BIT_32 -Wno-date-time -D_GNU_SOURCE
++ccflags-y += -DCONFIG_KERNEL_3_10
++ccflags-y += -I$(src)/include
++
++obj-$(CONFIG_TX_ISP_T31_BUILTIN) += tx-isp-t31.o
++# libt31-firmware.o is made from libt31-firmware.o_shipped, the part of the
++# driver that Ingenic ships compiled.
++tx-isp-t31-y := tx-isp-builtin.o tx-isp-sinfo.o libt31-firmware.o
+diff --git a/drivers/misc/tx_isp_t31/tx-isp-builtin.c b/drivers/misc/tx_isp_t31/tx-isp-builtin.c
+new file mode 100644
+index 0000000..7cb1797
+--- /dev/null
++++ b/drivers/misc/tx_isp_t31/tx-isp-builtin.c
+@@ -0,0 +1,45 @@
++/*
++ * Start-up of the Ingenic SDK's T31 image processor driver when it is built
++ * into the kernel. Takes the place of the SDK's tx-isp-module.c.
++ *
++ * This program is licensed "as is" without any
++ * warranty of any kind, whether express or implied.
++ */
++
++/*
++ * The open part of the driver, with the options the module would get on its
++ * modprobe line. Included here, not compiled on its own, so that the options
++ * declared static in it can be given their values below.
++ */
++#include "tx-isp-debug.c"
++
++#include <linux/init.h>
++
++/*
++ * The compiled part of the driver was built as part of a module and refers
++ * to that module's "struct module" (the owner field of its file operations
++ * and drivers). Built in there is no such object, and the owner is NULL, as
++ * THIS_MODULE is for any built-in driver: give the symbol the value 0.
++ */
++asm(".globl __this_module\n\t.set __this_module, 0");
++
++extern int tx_isp_init(void);
++extern int tx_isp_sinfo_init(void);
++
++/*
++ * After all device initcalls: the clocks, the I2C bus and /proc/jz are
++ * there, as they are when the module is loaded from user space.
++ */
++static int __init tx_isp_builtin_init(void)
++{
++	int ret;
++
++	/* "name = value;" lines, one per module option the board sets */
++#include "tx-isp-builtin-params.h"
++
++	ret = tx_isp_init();
++	if (!ret)
++		tx_isp_sinfo_init();
++	return ret;
++}
++late_initcall(tx_isp_builtin_init);

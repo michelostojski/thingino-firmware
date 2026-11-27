@@ -23,7 +23,7 @@ SENSOR_ISP_FW = $(call qstrip,$(BR2_SENSOR_ISP_FW))
 # override there wins. Audio follows the top-level BR2_THINGINO_AUDIO
 # switch rather than a component-menu entry.
 INGENIC_SDK_COMPONENTS = \
-	CONFIG_INGENIC_ISP=$(if $(BR2_THINGINO_DEV_CAMERA),y,n) \
+	CONFIG_INGENIC_ISP=$(if $(BR2_THINGINO_DEV_CAMERA),$(if $(BR2_THINGINO_BUILTIN_ISP),n,y),n) \
 	CONFIG_INGENIC_SENSOR=$(if $(BR2_THINGINO_DEV_CAMERA),y,n) \
 	CONFIG_INGENIC_AUDIO=$(if $(BR2_THINGINO_AUDIO),y,n) \
 	CONFIG_INGENIC_AVPU=$(if $(BR2_INGENIC_SDK_AVPU),$(if $(BR2_THINGINO_BUILTIN_AVPU),n,y),n) \
@@ -77,9 +77,51 @@ define INGENIC_SDK_LINUX_CONFIG_FIXUPS_BUILTIN_AVPU
 endef
 endif
 
+# Image processor driver built into the kernel (CONFIG_TX_ISP_T31_BUILTIN,
+# kernel patch 0106) instead of tx-isp-t31.ko. The kernel patch only has the
+# Kconfig entry, the Makefile and the start-up file; the driver itself is
+# copied from this package's sources into the kernel tree before the kernel
+# is built, the part Ingenic ships compiled as an _shipped object. The
+# options that would go into /etc/modules.d/20-isp are written to a header
+# as "name = value;" lines, which the start-up file applies.
+ifeq ($(BR2_THINGINO_BUILTIN_ISP),y)
+INGENIC_SDK_ISP_BUILTIN_DST = $(LINUX_DIR)/drivers/misc/tx_isp_t31
+INGENIC_SDK_ISP_BUILTIN_SRC = $(INGENIC_SDK_DIR)/$(KERNEL_VERSION)
+INGENIC_SDK_ISP_BUILTIN_PARAMS = $(ISP_CLK) $(ISP_DAY_NIGHT_SWITCH_DROP_FRAME_NUM) \
+	$(ISP_CH0_PRE_DEQUEUE_TIME) $(ISP_CH0_PRE_DEQUEUE_INTERRUPT_PROCESS) \
+	$(ISP_CH0_PRE_DEQUEUE_VALID_LINES) $(ISP_CH1_DEQUEUE_DELAY_TIME) \
+	$(ISP_MEMOPT) $(ISP_PRINT_LEVEL) $(call qstrip,$(BR2_ISP_PARAMS))
+
+define INGENIC_SDK_LINUX_CONFIG_FIXUPS_BUILTIN_ISP
+	$(call KCONFIG_ENABLE_OPT,CONFIG_TX_ISP_T31_BUILTIN)
+endef
+
+define INGENIC_SDK_ISP_BUILTIN_COPY
+	@$(call MESSAGE,"Copying the image processor driver into the kernel tree")
+	test -f $(INGENIC_SDK_ISP_BUILTIN_SRC)/isp/t31/tx-isp-debug.c || { \
+		echo "ingenic-sdk sources not found in $(INGENIC_SDK_DIR): run 'make ingenic-sdk-extract' first"; \
+		exit 1; }
+	cp $(INGENIC_SDK_ISP_BUILTIN_SRC)/isp/t31/tx-isp-debug.c \
+		$(INGENIC_SDK_ISP_BUILTIN_SRC)/isp/common/tx-isp-sinfo.c \
+		$(INGENIC_SDK_ISP_BUILTIN_DST)/
+	rm -rf $(INGENIC_SDK_ISP_BUILTIN_DST)/include
+	cp -r $(INGENIC_SDK_ISP_BUILTIN_SRC)/isp/t31/include $(INGENIC_SDK_ISP_BUILTIN_DST)/include
+	isp_fw=$$(sed -n 's/^ISP_FW_VER *= *//p' $(INGENIC_SDK_ISP_BUILTIN_SRC)/isp/t31/Kbuild); \
+	isp_cc=$$(sed -n 's/^COMPILER_VER *= *//p' $(INGENIC_SDK_ISP_BUILTIN_SRC)/isp/t31/Kbuild); \
+	cp $(INGENIC_SDK_ISP_BUILTIN_SRC)/sdk/t31/$$isp_fw/libt31-firmware-$$isp_cc.a \
+		$(INGENIC_SDK_ISP_BUILTIN_DST)/libt31-firmware.o_shipped
+	printf '%s\n' $(INGENIC_SDK_ISP_BUILTIN_PARAMS) | \
+		sed -n 's/^\([a-z0-9_]*\)=\([0-9a-fx-]*\)$$/\t\1 = \2;/p' \
+		> $(INGENIC_SDK_ISP_BUILTIN_DST)/tx-isp-builtin-params.h
+	@echo "image processor options:"; cat $(INGENIC_SDK_ISP_BUILTIN_DST)/tx-isp-builtin-params.h
+endef
+LINUX_PRE_BUILD_HOOKS += INGENIC_SDK_ISP_BUILTIN_COPY
+endif
+
 define INGENIC_SDK_LINUX_CONFIG_FIXUPS
 	$(INGENIC_SDK_LINUX_CONFIG_FIXUPS_ISP_TRACE)
 	$(INGENIC_SDK_LINUX_CONFIG_FIXUPS_BUILTIN_AVPU)
+	$(INGENIC_SDK_LINUX_CONFIG_FIXUPS_BUILTIN_ISP)
 endef
 
 INGENIC_SDK_MODULE_MAKE_OPTS += EXTRA_CFLAGS="$(INGENIC_SDK_EXTRA_CFLAGS)"
@@ -255,6 +297,11 @@ define GENERATE_MODULE_LOADER
 		fi \
 	fi
 
+	if [ "$(BR2_THINGINO_BUILTIN_ISP)" = "y" ]; then \
+		rm -f $(TARGET_DIR)/etc/modules.d/20-isp; \
+		find $(TARGET_DIR)/lib/modules $(TARGET_DIR)/usr/lib/modules -name 'tx-isp-*.ko' -delete 2>/dev/null || true; \
+	fi
+
 	if [ "$(BR2_THINGINO_BUILTIN_AVPU)" = "y" ]; then \
 		rm -f $(TARGET_DIR)/etc/modules.d/10-avpu; \
 		find $(TARGET_DIR)/lib/modules $(TARGET_DIR)/usr/lib/modules -name avpu.ko -delete 2>/dev/null || true; \
@@ -354,3 +401,10 @@ endef
 
 $(eval $(kernel-module))
 $(eval $(generic-package))
+
+# The kernel build copies the image processor driver from this package's
+# sources (see above), so they have to be unpacked before the kernel is
+# configured. Extracting needs nothing from the kernel, so this is no loop.
+ifeq ($(BR2_THINGINO_BUILTIN_ISP),y)
+$(LINUX_DIR)/.stamp_configured: | ingenic-sdk-extract
+endif

@@ -76,6 +76,25 @@ config BR2_THINGINO_BUILTIN_AVPU
 	  For cameras that cold-start on every event. Adds about 30 KB to
 	  the unpacked kernel.
 
+config BR2_THINGINO_BUILTIN_ISP
+	bool "T31 image processor (tx-isp) built into the kernel"
+	depends on BR2_THINGINO_DEV_CAMERA
+	depends on BR2_SOC_FAMILY = "t31" && BR2_INGENIC_SDK_K310
+	help
+	  Link the image processor driver into the kernel instead of
+	  building tx-isp-t31.ko (kernel option CONFIG_TX_ISP_T31_BUILTIN,
+	  added by a kernel patch; the driver's files are copied from this
+	  package into the kernel tree). The 1.1 MB module is then not read
+	  from flash and linked at every start: measured on the CG721,
+	  about 0.14 to 0.2 s of every cold start.
+
+	  tx-isp-t31.ko is neither built nor loaded; the options chosen
+	  for it are compiled in. Sensor drivers stay modules.
+
+	  The packed kernel grows by about 0.4 MB. With an LZO packed
+	  kernel it no longer fits a 2048 KB kernel partition: set
+	  BR2_PACKAGE_THINGINO_KOPT_KERNEL_PARTITION_KB as well.
+
 config BR2_INGENIC_SDK_SOC_NNA
 	bool "NNA neural accelerator"
 	default y if BR2_INGENIC_SDK_HAS_NNA
