@@ -16,6 +16,12 @@
 # Only /etc/modules as shipped in the image is visible in step 1. Module
 # lines added later through the writable layer are loaded by S11modules.
 
+# Marks in the kernel log, with the kernel's own time stamps, to see where the
+# time before the first frame goes: dmesg | grep init.early
+mark() { echo "init.early: $1" >/dev/kmsg; } 2>/dev/null
+
+mark "start"
+
 # Read the video daemon and its libraries into memory in the background while
 # the image drivers load. Started with these files already in memory, rvd
 # reaches the sensor 0.19 s sooner (measured on this camera, 0.33 s -> 0.15 s).
@@ -34,6 +40,7 @@ for f in /etc/modules /etc/modules.d/*; do
 		esac
 	done <"$f"
 done
+mark "image drivers loaded"
 
 [ -x /usr/bin/rvd ] || exit 0
 
@@ -44,6 +51,7 @@ while [ "$i" -lt 150 ]; do
 	if grep -q ' /sys sysfs ' /proc/mounts 2>/dev/null &&
 		grep -q ' /run tmpfs ' /proc/mounts 2>/dev/null; then
 		mkdir -p /var/run/rss
+		mark "mounts ready, starting rvd"
 		start-stop-daemon -S -b -x /usr/bin/rvd -- -c /etc/raptor.conf
 		: >/run/rvd-started-early
 		exit 0
