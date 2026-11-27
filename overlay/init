@@ -128,6 +128,13 @@ mount_overlay() {
 	return 1
 }
 
+# Time marks in the kernel log, with the kernel's own time stamps, for boards
+# that count the milliseconds to their first frame (those with an early
+# hook): dmesg | grep 'init:'
+mark() { :; }
+[ -x /etc/init.early ] && mark() { echo "init: $1" >/dev/kmsg; } 2>/dev/null
+mark "start"
+
 trap 'on_exit "$@"' EXIT
 
 # Mount /proc
@@ -156,7 +163,10 @@ else
 	mount_jffs2 data /overlay
 fi
 
+mark "data partition mounted"
+
 mount_overlay || die "Failed to mount overlay!"
+mark "overlay mounted"
 
 # Pivot root to overlay
 pivot_root /mnt /mnt/rom || die "Failed to pivot_root!"
@@ -170,3 +180,4 @@ mount -o noatime,move /rom/overlay /overlay || die "Failed to move /overlay"
 # /<path> on every overlay driver. The partition root (with work/) stays
 # mounted underneath; the kernel already holds the workdir from mount time.
 mount -o bind /overlay/root /overlay || die "Failed to bind /overlay"
+mark "root switched, starting /sbin/init"
