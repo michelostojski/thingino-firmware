@@ -27,6 +27,10 @@ mqtt_pass=
 hook=/etc/hi-cycle.event   # optional executable, run once per wake
 stop_streamer=1      # 1 = stop raptor before sleeping, so the recorder
                      #     closes its file before power is cut
+min_free_mb=2000     # keep at least this much free on the SD card: before
+                     #     sleeping, the oldest clips are deleted until it is
+                     #     (0 = never delete; the recorder stops when the
+                     #     card is full)
 
 [ -f "$CONF" ] && . "$CONF"
 
@@ -48,6 +52,47 @@ card_format() {
 		EXFAT) echo exfat ;;
 		*) echo other ;;
 	esac
+}
+
+# Free megabytes on the card (empty if it is not mounted).
+card_free_mb() {
+	df -m "$CARD" 2>/dev/null | awk -v m="$CARD" '$NF == m { print $(NF - 2) }'
+}
+
+# Make room for the next clips. The recorder writes one folder per day
+# (raptor/YYYY-MM-DD), so the oldest folder sorts first. Whole day folders go
+# first; when only the newest is left, its oldest clips go. Bounded, so a
+# wake never stays up long for this: 3 folders or 20 clips at most, the next
+# wake continues. Runs after the recorder has stopped.
+card_prune() {
+	[ "$min_free_mb" -gt 0 ] 2>/dev/null || return 0
+	[ -d "$CARD/raptor" ] || return 0
+	free=$(card_free_mb)
+	[ -n "$free" ] || return 0
+	[ "$free" -lt "$min_free_mb" ] || return 0
+	n=0
+	while [ "$n" -lt 3 ]; do
+		set -- "$CARD"/raptor/*/
+		[ $# -ge 2 ] && [ -d "$1" ] || break
+		rm -rf "$1"
+		log "card low (${free} MB free): deleted ${1#"$CARD"/}"
+		n=$((n + 1))
+		free=$(card_free_mb)
+		[ "$free" -lt "$min_free_mb" ] || return 0
+	done
+	set -- "$CARD"/raptor/*/
+	[ $# -eq 1 ] && [ -d "$1" ] || return 0
+	n=0
+	for f in "$1"*; do
+		[ -f "$f" ] || continue
+		rm -f "$f"
+		n=$((n + 1))
+		[ "$n" -ge 20 ] && break
+		free=$(card_free_mb)
+		[ "$free" -lt "$min_free_mb" ] || break
+	done
+	[ "$n" -gt 0 ] && log "card low: deleted $n oldest clips of ${1#"$CARD"/}"
+	return 0
 }
 
 read_state() {
@@ -140,6 +185,7 @@ if [ "$stop_streamer" = 1 ] && [ -x /etc/init.d/S31raptor ]; then
 	# power is cut hard: let the recorder finish its segment first
 	/etc/init.d/S31raptor stop >/dev/null 2>&1
 fi
+card_prune
 [ -d /mnt/mmcblk0p1 ] && cat "$LOG" >>/mnt/mmcblk0p1/hi-cycle.log 2>/dev/null
 sync
 umount /mnt/mmcblk0p1 2>/dev/null
