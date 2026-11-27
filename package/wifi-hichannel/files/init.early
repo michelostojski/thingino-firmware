@@ -44,16 +44,34 @@ mark "image drivers loaded"
 
 [ -x /usr/bin/rvd ] || exit 0
 
-# "mount -a" in inittab mounts /run and, last, /sys. Once /sys is there the
-# overlay is the root and /run is the final tmpfs. Give up after 3 s.
+# rvd needs the writable layer (its settings), /run (its socket and pid file),
+# /dev/shm (its frame buffers) and /tmp (files of the vendor library). /init
+# provides the first when it switches the root to the overlay. The other
+# three are mounted by "mount -a" from inittab, 0.06 to 0.08 s later, after
+# /sbin/init has been loaded: mount them here, with the options of
+# /etc/fstab, as soon as the root is the overlay. "mount -a" leaves
+# directories alone that already have something mounted on them. /init moves
+# /proc and then /dev to the new root: until /proc is back the test simply
+# fails, and it waits for /dev too, or /dev/shm would be made in the directory
+# that /dev is about to be mounted over.
+# Give up after 3 s; S06camera-first then starts the daemon as before.
+mounted() { grep -q " $1 tmpfs " /proc/mounts 2>/dev/null; }
+
 i=0
 while [ "$i" -lt 150 ]; do
-	if grep -q ' /sys sysfs ' /proc/mounts 2>/dev/null &&
-		grep -q ' /run tmpfs ' /proc/mounts 2>/dev/null; then
-		mkdir -p /var/run/rss
-		mark "mounts ready, starting rvd"
-		start-stop-daemon -S -b -x /usr/bin/rvd -- -c /etc/raptor.conf
-		: >/run/rvd-started-early
+	if grep -q '^overlay / overlay' /proc/mounts 2>/dev/null &&
+		grep -q ' /dev devtmpfs ' /proc/mounts 2>/dev/null; then
+		mark "root is the overlay"
+		mkdir -p /dev/shm
+		mounted /dev/shm || mount -t tmpfs -o mode=1777 tmpfs /dev/shm
+		mounted /tmp || mount -t tmpfs -o mode=1777 tmpfs /tmp
+		mounted /run || mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
+		if mounted /dev/shm && mounted /tmp && mounted /run; then
+			mkdir -p /var/run/rss
+			mark "mounts ready, starting rvd"
+			start-stop-daemon -S -b -x /usr/bin/rvd -- -c /etc/raptor.conf
+			: >/run/rvd-started-early
+		fi
 		exit 0
 	fi
 	i=$((i + 1))
