@@ -62,6 +62,20 @@ config BR2_INGENIC_SDK_AVPU
 	  present on T31, C100, T40 and T41
 	  only; leave enabled on those and disabled elsewhere.
 
+config BR2_THINGINO_BUILTIN_AVPU
+	bool "AVPU video encoder built into the kernel"
+	depends on BR2_INGENIC_SDK_AVPU
+	depends on BR2_SOC_FAMILY = "t31" && BR2_INGENIC_SDK_K310
+	help
+	  Build the encoder driver into the kernel instead of as avpu.ko
+	  (kernel option CONFIG_AVPU_SDK, added by a kernel patch, with the
+	  same sources as the module). The encoder is then ready before
+	  user space starts. avpu.ko is neither built nor loaded, and the
+	  clock source and rate chosen above become the driver's defaults.
+
+	  For cameras that cold-start on every event. Adds about 30 KB to
+	  the unpacked kernel.
+
 config BR2_INGENIC_SDK_SOC_NNA
 	bool "NNA neural accelerator"
 	default y if BR2_INGENIC_SDK_HAS_NNA

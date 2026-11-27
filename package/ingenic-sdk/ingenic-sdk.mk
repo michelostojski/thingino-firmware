@@ -26,7 +26,7 @@ INGENIC_SDK_COMPONENTS = \
 	CONFIG_INGENIC_ISP=$(if $(BR2_THINGINO_DEV_CAMERA),y,n) \
 	CONFIG_INGENIC_SENSOR=$(if $(BR2_THINGINO_DEV_CAMERA),y,n) \
 	CONFIG_INGENIC_AUDIO=$(if $(BR2_THINGINO_AUDIO),y,n) \
-	CONFIG_INGENIC_AVPU=$(if $(BR2_INGENIC_SDK_AVPU),y,n) \
+	CONFIG_INGENIC_AVPU=$(if $(BR2_INGENIC_SDK_AVPU),$(if $(BR2_THINGINO_BUILTIN_AVPU),n,y),n) \
 	CONFIG_INGENIC_SOC_NNA=$(if $(BR2_INGENIC_SDK_SOC_NNA),y,n) \
 	CONFIG_INGENIC_MPSYS=$(if $(BR2_INGENIC_SDK_MPSYS),y,n) \
 	CONFIG_INGENIC_JZ_DTRNG=$(if $(BR2_INGENIC_SDK_MPSYS),y,n) \
@@ -59,10 +59,28 @@ endif
 
 ifeq ($(BR2_INGENIC_SDK_ISP_TRACE),y)
 INGENIC_SDK_EXTRA_CFLAGS += -DCONFIG_JZ_ISP_TRACE
-define INGENIC_SDK_LINUX_CONFIG_FIXUPS
+define INGENIC_SDK_LINUX_CONFIG_FIXUPS_ISP_TRACE
 	$(call KCONFIG_ENABLE_OPT,CONFIG_JZ_ISP_TRACE)
 endef
 endif
+
+# Encoder driver built into the kernel (CONFIG_AVPU_SDK, added by a kernel
+# patch) instead of avpu.ko. A built-in driver gets no modprobe line, so the
+# clock source and rate that would go into /etc/modules.d/10-avpu become its
+# Kconfig defaults. AVPU_CLK_SRC is "clk_name=<pll>" or empty, AVPU_CLK is
+# "avpu_clk=<hz>" or empty; empty keeps the driver's own default.
+ifeq ($(BR2_THINGINO_BUILTIN_AVPU),y)
+define INGENIC_SDK_LINUX_CONFIG_FIXUPS_BUILTIN_AVPU
+	$(call KCONFIG_ENABLE_OPT,CONFIG_AVPU_SDK)
+	$(if $(AVPU_CLK_SRC),$(call KCONFIG_SET_OPT,CONFIG_AVPU_SDK_CLK_NAME,"$(patsubst clk_name=%,%,$(AVPU_CLK_SRC))"))
+	$(if $(AVPU_CLK),$(call KCONFIG_SET_OPT,CONFIG_AVPU_SDK_CLK_RATE,$(patsubst avpu_clk=%,%,$(AVPU_CLK))))
+endef
+endif
+
+define INGENIC_SDK_LINUX_CONFIG_FIXUPS
+	$(INGENIC_SDK_LINUX_CONFIG_FIXUPS_ISP_TRACE)
+	$(INGENIC_SDK_LINUX_CONFIG_FIXUPS_BUILTIN_AVPU)
+endef
 
 INGENIC_SDK_MODULE_MAKE_OPTS += EXTRA_CFLAGS="$(INGENIC_SDK_EXTRA_CFLAGS)"
 
@@ -237,7 +255,10 @@ define GENERATE_MODULE_LOADER
 		fi \
 	fi
 
-	if [ "$(BR2_INGENIC_SDK_AVPU)" = "y" ]; then \
+	if [ "$(BR2_THINGINO_BUILTIN_AVPU)" = "y" ]; then \
+		rm -f $(TARGET_DIR)/etc/modules.d/10-avpu; \
+		find $(TARGET_DIR)/lib/modules $(TARGET_DIR)/usr/lib/modules -name avpu.ko -delete 2>/dev/null || true; \
+	elif [ "$(BR2_INGENIC_SDK_AVPU)" = "y" ]; then \
 		echo "avpu $(AVPU_CLK_SRC) $(AVPU_CLK)" > $(TARGET_DIR)/etc/modules.d/10-avpu; \
 	fi
 

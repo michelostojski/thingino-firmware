@@ -1,0 +1,2036 @@
+misc: avpu_sdk: the Ingenic SDK's T31 video encoder driver, built in
+
+The video encoder driver of the Ingenic SDK is normally built outside the
+kernel as avpu.ko. This adds the same sources (ingenic-sdk, 3.10.14/avpu/t31,
+driver version H20220825a) under drivers/misc/avpu_sdk behind CONFIG_AVPU_SDK,
+off by default, so that a board which cold-starts on every event can have the
+encoder ready before user space starts.
+
+The only source change: the defaults of the clk_name and avpu_clk options
+come from Kconfig (CONFIG_AVPU_SDK_CLK_NAME, CONFIG_AVPU_SDK_CLK_RATE),
+because a built-in driver gets no modprobe line. avpu.clk_name= and
+avpu.avpu_clk= on the kernel command line still override them.
+
+The older driver under drivers/video/avpu (CONFIG_AVPU_DRIVER) is left as it
+is; the two exclude each other, since both name the platform device
+jz_avpu_irq_device.
+
+diff --git a/drivers/misc/Kconfig b/drivers/misc/Kconfig
+index 04ef372..aeb2b24 100644
+--- a/drivers/misc/Kconfig
++++ b/drivers/misc/Kconfig
+@@ -623,4 +623,5 @@ source "drivers/misc/carma/Kconfig"
+ source "drivers/misc/altera-stapl/Kconfig"
+ source "drivers/misc/mei/Kconfig"
+ source "drivers/misc/vmw_vmci/Kconfig"
++source "drivers/misc/avpu_sdk/Kconfig"
+ endmenu
+diff --git a/drivers/misc/Makefile b/drivers/misc/Makefile
+index d93dd24..88d8844 100644
+--- a/drivers/misc/Makefile
++++ b/drivers/misc/Makefile
+@@ -66,3 +66,4 @@ obj-$(CONFIG_JZ_AES)		+= jz_aes/
+ obj-$(CONFIG_JZ_DES)		+= jz_des/
+ obj-$(CONFIG_RMEM)		+= rmem.o
+ obj-$(CONFIG_PWM_SDK)		+= pwm_sdk.o
++obj-$(CONFIG_AVPU_SDK)		+= avpu_sdk/
+diff --git a/drivers/misc/avpu_sdk/Kconfig b/drivers/misc/avpu_sdk/Kconfig
+new file mode 100644
+index 0000000..42175b0
+--- /dev/null
++++ b/drivers/misc/avpu_sdk/Kconfig
+@@ -0,0 +1,34 @@
++config AVPU_SDK
++	bool "T31 video encoder (AVPU) driver from the Ingenic SDK, built in"
++	depends on SOC_T31
++	depends on !AVPU_DRIVER
++	help
++	  The driver for the T31 video encoder as the Ingenic SDK ships it
++	  (version H20220825a), which is normally built as the module
++	  avpu.ko. Built in, the encoder is ready before user space starts
++	  and its file does not have to be read from flash and linked.
++
++	  Unlike the older driver under drivers/video/avpu, this one
++	  registers its own platform device and sets up its own clocks,
++	  which is what the SDK's user space library expects.
++
++	  Do not load avpu.ko as well.
++
++if AVPU_SDK
++
++config AVPU_SDK_CLK_NAME
++	string "Parent clock of the encoder"
++	default "mpll"
++	help
++	  Name of the PLL the encoder clock is taken from (mpll, vpll,
++	  sclka). The module's clk_name option; avpu.clk_name= on the
++	  kernel command line still overrides it.
++
++config AVPU_SDK_CLK_RATE
++	int "Encoder clock in Hz"
++	default 550000000
++	help
++	  The module's avpu_clk option; avpu.avpu_clk= on the kernel
++	  command line still overrides it.
++
++endif
+diff --git a/drivers/misc/avpu_sdk/Makefile b/drivers/misc/avpu_sdk/Makefile
+new file mode 100644
+index 0000000..51e7294
+--- /dev/null
++++ b/drivers/misc/avpu_sdk/Makefile
+@@ -0,0 +1,6 @@
++# Sources from the Ingenic SDK (3.10.14/avpu/t31), which tests this macro
++# where it has to tell the 3.10 kernel from the 4.4 one.
++ccflags-y += -DCONFIG_KERNEL_3_10
++
++obj-$(CONFIG_AVPU_SDK) += avpu.o
++avpu-y := avpu_main.o avpu_ip.o avpu_alloc.o avpu_alloc_ioctl.o avpu_dmabuf.o
+diff --git a/drivers/misc/avpu_sdk/avpu_alloc.c b/drivers/misc/avpu_sdk/avpu_alloc.c
+new file mode 100644
+index 0000000..c8f3991
+--- /dev/null
++++ b/drivers/misc/avpu_sdk/avpu_alloc.c
+@@ -0,0 +1,43 @@
++#include <linux/module.h>
++#include <linux/slab.h>
++#include <linux/dma-mapping.h>
++
++#include "avpu_alloc.h"
++
++MODULE_LICENSE("GPL v2");
++MODULE_AUTHOR("Kevin Grandemange");
++MODULE_AUTHOR("Sebastien Alaiwan");
++MODULE_AUTHOR("Antoine Gruzelle");
++MODULE_DESCRIPTION("JZ Common");
++
++struct avpu_dma_buffer *avpu_alloc_dma(struct device *dev, size_t size)
++{
++	struct avpu_dma_buffer *buf =
++		kmalloc(sizeof(struct avpu_dma_buffer),
++			GFP_KERNEL);
++
++	if (!buf)
++		return NULL;
++
++	buf->size = size;
++	buf->cpu_handle = dma_alloc_coherent(dev, buf->size,
++					     &buf->dma_handle,
++					     GFP_KERNEL | GFP_DMA);
++
++	if (!buf->cpu_handle) {
++		kfree(buf);
++		return NULL;
++	}
++
++	return buf;
++}
++
++void avpu_free_dma(struct device *dev, struct avpu_dma_buffer *buf)
++{
++	if (buf)
++		dma_free_coherent(dev, buf->size, buf->cpu_handle,
++				  buf->dma_handle);
++	kfree(buf);
++}
++
++
+diff --git a/drivers/misc/avpu_sdk/avpu_alloc.h b/drivers/misc/avpu_sdk/avpu_alloc.h
+new file mode 100644
+index 0000000..c9b2d52
+--- /dev/null
++++ b/drivers/misc/avpu_sdk/avpu_alloc.h
+@@ -0,0 +1,15 @@
++#ifndef _AL_ALLOC_H_
++#define _AL_ALLOC_H_
++
++#include <linux/device.h>
++
++struct avpu_dma_buffer {
++	u32 size;
++	dma_addr_t dma_handle;
++	void *cpu_handle;
++};
++
++struct avpu_dma_buffer *avpu_alloc_dma(struct device *dev, size_t size);
++void avpu_free_dma(struct device *dev, struct avpu_dma_buffer *buf);
++
++#endif /* _AL_ALLOC_H_ */
+diff --git a/drivers/misc/avpu_sdk/avpu_alloc_ioctl.c b/drivers/misc/avpu_sdk/avpu_alloc_ioctl.c
+new file mode 100644
+index 0000000..d280535
+--- /dev/null
++++ b/drivers/misc/avpu_sdk/avpu_alloc_ioctl.c
+@@ -0,0 +1,92 @@
++#include "avpu_alloc_ioctl.h"
++#include "avpu_alloc.h"
++
++#include <linux/uaccess.h>
++#include "avpu_dmabuf.h"
++
++int avpu_ioctl_get_dma_fd(struct device *dev, unsigned long arg)
++{
++	struct avpu_dma_info info;
++	int err;
++
++	if (copy_from_user(&info, (struct avpu_dma_info *)arg, sizeof(info)))
++		return -EFAULT;
++
++	err = avpu_allocate_dmabuf(dev, info.size, &info.fd);
++	if (err)
++		return err;
++
++	err = avpu_dmabuf_get_address(dev, info.fd, &info.phy_addr);
++	if (err)
++		return err;
++
++	if (copy_to_user((void *)arg, &info, sizeof(info)))
++		return -EFAULT;
++
++	return 0;
++}
++
++int add_buffer_to_list(struct avpu_codec_chan *chan, struct avpu_dma_buffer *buf)
++{
++	struct avpu_dma_buf_mmap *buf_mmap = kmalloc(sizeof(*buf_mmap), GFP_KERNEL);
++
++	if (!buf_mmap)
++		return -1;
++	buf_mmap->buf = buf;
++	spin_lock(&chan->lock);
++	list_add_tail(&buf_mmap->list, &chan->mem);
++	buf_mmap->buf_id = chan->num_bufs++;
++	spin_unlock(&chan->lock);
++	return buf_mmap->buf_id;
++}
++
++int avpu_ioctl_get_dma_mmap(struct device *dev, struct avpu_codec_chan *chan,
++			   unsigned long arg)
++{
++	struct avpu_dma_info info;
++	struct avpu_dma_buffer *buf = NULL;
++
++	if (copy_from_user(&info, (struct avpu_dma_info *)arg, sizeof(info)))
++		return -EFAULT;
++
++	buf = avpu_alloc_dma(dev, info.size);
++
++	if (!buf) {
++		dev_err(dev, "Can't alloc DMA buffer\n");
++		return -ENOMEM;
++	}
++
++	info.fd = add_buffer_to_list(chan, buf);
++	if (info.fd == -1)
++		return -ENOMEM;
++	/* offset for mmap needs to be a multiple of page size */
++	info.fd = info.fd << PAGE_SHIFT;
++
++	info.phy_addr = (__u32)buf->dma_handle;
++
++	pr_info("allocated buffer cpu: %p, phy:%d, offset:%d\n", buf->cpu_handle,
++		info.phy_addr, info.fd);
++
++	if (copy_to_user((void *)arg, &info, sizeof(info)))
++		return -EFAULT;
++
++	return 0;
++}
++
++int avpu_ioctl_get_dmabuf_dma_addr(struct device *dev, unsigned long arg)
++{
++	struct avpu_dma_info info;
++	int err;
++
++	if (copy_from_user(&info, (struct avpu_dma_info *)arg, sizeof(info)))
++		return -EFAULT;
++
++	err = avpu_dmabuf_get_address(dev, info.fd, &info.phy_addr);
++	if (err)
++		return err;
++
++	if (copy_to_user((void *)arg, &info, sizeof(info)))
++		return -EFAULT;
++
++	return 0;
++}
+diff --git a/drivers/misc/avpu_sdk/avpu_alloc_ioctl.h b/drivers/misc/avpu_sdk/avpu_alloc_ioctl.h
+new file mode 100644
+index 0000000..92f2efd
+--- /dev/null
++++ b/drivers/misc/avpu_sdk/avpu_alloc_ioctl.h
+@@ -0,0 +1,8 @@
++#include <linux/device.h>
++#include "avpu_ip.h"
++
++int avpu_ioctl_get_dma_fd(struct device *dev, unsigned long arg);
++int avpu_ioctl_get_dmabuf_dma_addr(struct device *dev, unsigned long arg);
++int avpu_ioctl_get_dma_mmap(struct device *dev, struct avpu_codec_chan *chan,
++			   unsigned long arg);
++
+diff --git a/drivers/misc/avpu_sdk/avpu_dmabuf.c b/drivers/misc/avpu_sdk/avpu_dmabuf.c
+new file mode 100644
+index 0000000..df18f4f
+--- /dev/null
++++ b/drivers/misc/avpu_sdk/avpu_dmabuf.c
+@@ -0,0 +1,630 @@
++#include "avpu_dmabuf.h"
++
++#include <linux/uaccess.h>
++#include <linux/dma-buf.h>
++#include <linux/version.h>
++#include <linux/kernel.h>
++#include <linux/module.h>
++#include <linux/slab.h>
++#include <linux/anon_inodes.h>
++
++MODULE_LICENSE("GPL v2");
++MODULE_AUTHOR("Kevin Grandemange");
++MODULE_AUTHOR("Sebastien Alaiwan");
++MODULE_AUTHOR("Antoine Gruzelle");
++MODULE_DESCRIPTION("JZ Common");
++
++struct avpu_dmabuf_priv {
++	struct avpu_dma_buffer *buffer;
++
++	/* DMABUF related */
++	struct device *dev;
++	struct sg_table *sgt_base;
++	enum dma_data_direction dma_dir;
++
++};
++
++struct avpu_dmabuf_attachment {
++	struct sg_table sgt;
++	enum dma_data_direction dma_dir;
++};
++
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 19, 0)
++/* device argument was removed */
++static int avpu_dmabuf_attach(struct dma_buf *dbuf, struct dma_buf_attachment *dbuf_attach)
++#else
++static int avpu_dmabuf_attach(struct dma_buf *dbuf, struct device* dev, struct dma_buf_attachment *dbuf_attach)
++#endif
++{
++	struct avpu_dmabuf_priv *dinfo = dbuf->priv;
++
++	struct avpu_dmabuf_attachment *attach;
++
++	struct scatterlist *rd, *wr;
++	struct sg_table *sgt;
++	int ret, i;
++
++	attach = kzalloc(sizeof(*attach), GFP_KERNEL);
++	if (!attach)
++		return -ENOMEM;
++
++	sgt = &attach->sgt;
++
++	ret = sg_alloc_table(sgt, dinfo->sgt_base->orig_nents, GFP_KERNEL);
++	if (ret) {
++		kfree(attach);
++		return -ENOMEM;
++	}
++
++	rd = dinfo->sgt_base->sgl;
++	wr = sgt->sgl;
++
++	for (i = 0; i < sgt->orig_nents; ++i) {
++		sg_set_page(wr, sg_page(rd), rd->length, rd->offset);
++		rd = sg_next(rd);
++		wr = sg_next(wr);
++	}
++
++	attach->dma_dir = DMA_NONE;
++
++	dbuf_attach->priv = attach;
++
++	return 0;
++}
++
++#ifndef CONFIG_VIDEO_V4L2
++__weak int is_dma_buf_file(struct file *);
++
++struct dma_buf_list {
++	struct list_head head;
++	struct mutex lock;
++};
++
++static struct dma_buf_list db_list;
++
++__weak int dma_buf_release(struct inode *inode, struct file *file)
++{
++	struct dma_buf *dmabuf;
++
++	if (!is_dma_buf_file(file))
++		return -EINVAL;
++
++	dmabuf = file->private_data;
++
++	BUG_ON(dmabuf->vmapping_counter);
++
++	dmabuf->ops->release(dmabuf);
++
++	mutex_lock(&db_list.lock);
++	list_del(&dmabuf->list_node);
++	mutex_unlock(&db_list.lock);
++
++	kfree(dmabuf);
++	return 0;
++}
++
++__weak int dma_buf_mmap_internal(struct file *file, struct vm_area_struct *vma)
++{
++	struct dma_buf *dmabuf;
++
++	if (!is_dma_buf_file(file))
++		return -EINVAL;
++
++	dmabuf = file->private_data;
++
++	/* check for overflowing the buffer's size */
++	if (vma->vm_pgoff + ((vma->vm_end - vma->vm_start) >> PAGE_SHIFT) >
++	    dmabuf->size >> PAGE_SHIFT)
++		return -EINVAL;
++
++	return dmabuf->ops->mmap(dmabuf, vma);
++}
++
++static const struct file_operations dma_buf_fops = {
++	.release	= dma_buf_release,
++	.mmap		= dma_buf_mmap_internal,
++};
++
++/*
++ * is_dma_buf_file - Check if struct file* is associated with dma_buf
++ */
++__weak int is_dma_buf_file(struct file *file)
++{
++	return file->f_op == &dma_buf_fops;
++}
++
++/**
++ * dma_buf_export_named - Creates a new dma_buf, and associates an anon file
++ * with this buffer, so it can be exported.
++ * Also connect the allocator specific data and ops to the buffer.
++ * Additionally, provide a name string for exporter; useful in debugging.
++ *
++ * @priv:	[in]	Attach private data of allocator to this buffer
++ * @ops:	[in]	Attach allocator-defined dma buf ops to the new buffer.
++ * @size:	[in]	Size of the buffer
++ * @flags:	[in]	mode flags for the file.
++ * @exp_name:	[in]	name of the exporting module - useful for debugging.
++ *
++ * Returns, on success, a newly created dma_buf object, which wraps the
++ * supplied private data and operations for dma_buf_ops. On either missing
++ * ops, or error in allocating struct dma_buf, will return negative error.
++ *
++ */
++__weak struct dma_buf *dma_buf_export_named(void *priv, const struct dma_buf_ops *ops,
++				size_t size, int flags, const char *exp_name)
++{
++	struct dma_buf *dmabuf;
++	struct file *file;
++
++	if (WARN_ON(!priv || !ops
++			  || !ops->map_dma_buf
++			  || !ops->unmap_dma_buf
++			  || !ops->release
++			  || !ops->kmap_atomic
++			  || !ops->kmap
++			  || !ops->mmap)) {
++		return ERR_PTR(-EINVAL);
++	}
++
++	dmabuf = kzalloc(sizeof(struct dma_buf), GFP_KERNEL);
++	if (dmabuf == NULL)
++		return ERR_PTR(-ENOMEM);
++
++	dmabuf->priv = priv;
++	dmabuf->ops = ops;
++	dmabuf->size = size;
++	dmabuf->exp_name = exp_name;
++
++	file = anon_inode_getfile("dmabuf", &dma_buf_fops, dmabuf, flags);
++
++	dmabuf->file = file;
++
++	mutex_init(&dmabuf->lock);
++	INIT_LIST_HEAD(&dmabuf->attachments);
++
++	mutex_lock(&db_list.lock);
++	list_add(&dmabuf->list_node, &db_list.head);
++	mutex_unlock(&db_list.lock);
++
++	return dmabuf;
++}
++
++__weak int dma_buf_fd(struct dma_buf *dmabuf, int flags)
++{
++	int fd;
++
++	if (!dmabuf || !dmabuf->file)
++		return -EINVAL;
++
++	fd = get_unused_fd_flags(flags);
++	if (fd < 0)
++		return fd;
++
++	fd_install(fd, dmabuf->file);
++
++	return fd;
++}
++
++__weak struct dma_buf *dma_buf_get(int fd)
++{
++	struct file *file;
++
++	file = fget(fd);
++
++	if (!file)
++		return ERR_PTR(-EBADF);
++
++	if (!is_dma_buf_file(file)) {
++		fput(file);
++		return ERR_PTR(-EINVAL);
++	}
++
++	return file->private_data;
++}
++
++__weak void dma_buf_put(struct dma_buf *dmabuf)
++{
++	if (WARN_ON(!dmabuf || !dmabuf->file))
++		return;
++
++	fput(dmabuf->file);
++}
++
++/**
++ * dma_buf_attach - Add the device to dma_buf's attachments list; optionally,
++ * calls attach() of dma_buf_ops to allow device-specific attach functionality
++ * @dmabuf:	[in]	buffer to attach device to.
++ * @dev:	[in]	device to be attached.
++ *
++ * Returns struct dma_buf_attachment * for this attachment; may return negative
++ * error codes.
++ *
++ */
++__weak struct dma_buf_attachment *dma_buf_attach(struct dma_buf *dmabuf,
++					  struct device *dev)
++{
++	struct dma_buf_attachment *attach;
++	int ret;
++
++	if (WARN_ON(!dmabuf || !dev))
++		return ERR_PTR(-EINVAL);
++
++	attach = kzalloc(sizeof(struct dma_buf_attachment), GFP_KERNEL);
++	if (attach == NULL)
++		return ERR_PTR(-ENOMEM);
++
++	attach->dev = dev;
++	attach->dmabuf = dmabuf;
++
++	mutex_lock(&dmabuf->lock);
++
++	if (dmabuf->ops->attach) {
++		ret = dmabuf->ops->attach(dmabuf, dev, attach);
++		if (ret)
++			goto err_attach;
++	}
++	list_add(&attach->node, &dmabuf->attachments);
++
++	mutex_unlock(&dmabuf->lock);
++	return attach;
++
++err_attach:
++	kfree(attach);
++	mutex_unlock(&dmabuf->lock);
++	return ERR_PTR(ret);
++}
++
++__weak void dma_buf_detach(struct dma_buf *dmabuf, struct dma_buf_attachment *attach)
++{
++	if (WARN_ON(!dmabuf || !attach))
++		return;
++
++	mutex_lock(&dmabuf->lock);
++	list_del(&attach->node);
++	if (dmabuf->ops->detach)
++		dmabuf->ops->detach(dmabuf, attach);
++
++	mutex_unlock(&dmabuf->lock);
++	kfree(attach);
++}
++
++/**
++ * dma_buf_map_attachment - Returns the scatterlist table of the attachment;
++ * mapped into _device_ address space. Is a wrapper for map_dma_buf() of the
++ * dma_buf_ops.
++ * @attach:	[in]	attachment whose scatterlist is to be returned
++ * @direction:	[in]	direction of DMA transfer
++ *
++ * Returns sg_table containing the scatterlist to be returned; may return NULL
++ * or ERR_PTR.
++ *
++ */
++__weak struct sg_table *dma_buf_map_attachment(struct dma_buf_attachment *attach,
++					enum dma_data_direction direction)
++{
++	struct sg_table *sg_table = ERR_PTR(-EINVAL);
++
++	might_sleep();
++
++	if (WARN_ON(!attach || !attach->dmabuf))
++		return ERR_PTR(-EINVAL);
++
++	sg_table = attach->dmabuf->ops->map_dma_buf(attach, direction);
++
++	return sg_table;
++}
++
++/**
++ * dma_buf_unmap_attachment - unmaps and decreases usecount of the buffer;might
++ * deallocate the scatterlist associated. Is a wrapper for unmap_dma_buf() of
++ * dma_buf_ops.
++ * @attach:	[in]	attachment to unmap buffer from
++ * @sg_table:	[in]	scatterlist info of the buffer to unmap
++ * @direction:  [in]    direction of DMA transfer
++ *
++ */
++__weak void dma_buf_unmap_attachment(struct dma_buf_attachment *attach,
++				struct sg_table *sg_table,
++				enum dma_data_direction direction)
++{
++	might_sleep();
++
++	if (WARN_ON(!attach || !attach->dmabuf || !sg_table))
++		return;
++
++	attach->dmabuf->ops->unmap_dma_buf(attach, sg_table,
++						direction);
++}
++#endif
++
++static void avpu_dmabuf_detach(struct dma_buf *dbuf,
++			      struct dma_buf_attachment *db_attach)
++{
++	struct avpu_dmabuf_attachment *attach = db_attach->priv;
++	struct sg_table *sgt;
++
++	if (!attach)
++		return;
++
++	sgt = &attach->sgt;
++
++	/* release the scatterlist cache */
++	if (attach->dma_dir != DMA_NONE)
++		dma_unmap_sg(db_attach->dev, sgt->sgl, sgt->orig_nents,
++			     attach->dma_dir);
++
++	sg_free_table(sgt);
++	kfree(attach);
++	db_attach->priv = NULL;
++}
++
++static struct sg_table *avpu_dmabuf_map(struct dma_buf_attachment *db_attach,
++				       enum dma_data_direction dma_dir)
++{
++	struct avpu_dmabuf_attachment *attach = db_attach->priv;
++	struct sg_table *sgt;
++	struct mutex *lock = &db_attach->dmabuf->lock;
++
++	mutex_lock(lock);
++
++	sgt = &attach->sgt;
++
++	if (attach->dma_dir == dma_dir) {
++		mutex_unlock(lock);
++		return sgt;
++	}
++
++	if (attach->dma_dir != DMA_NONE) {
++		dma_unmap_sg(db_attach->dev, sgt->sgl, sgt->orig_nents,
++			     attach->dma_dir);
++		attach->dma_dir = DMA_NONE;
++	}
++
++	sgt->nents = dma_map_sg(db_attach->dev, sgt->sgl, sgt->orig_nents,
++				dma_dir);
++
++	if (!sgt->nents) {
++		pr_err("failed to map scatterlist\n");
++		mutex_unlock(lock);
++		return ERR_PTR(-EIO);
++	}
++
++	attach->dma_dir = dma_dir;
++
++	mutex_unlock(lock);
++
++	return sgt;
++}
++
++static void avpu_dmabuf_unmap(struct dma_buf_attachment *at,
++			     struct sg_table *sg, enum dma_data_direction dir)
++{
++}
++
++static int avpu_dmabuf_mmap(struct dma_buf *buf, struct vm_area_struct *vma)
++{
++	struct avpu_dmabuf_priv *dinfo = buf->priv;
++	unsigned long start = vma->vm_start;
++	unsigned long vsize = vma->vm_end - start;
++	struct avpu_dma_buffer *buffer = dinfo->buffer;
++	int ret;
++
++	if (!dinfo) {
++		pr_err("No buffer to map\n");
++		return -EINVAL;
++	}
++
++	vma->vm_pgoff = 0;
++
++	ret = dma_mmap_coherent(dinfo->dev, vma, buffer->cpu_handle,
++				buffer->dma_handle, vsize);
++
++	if (ret < 0) {
++		pr_err("Remapping memory failed, error: %d\n", ret);
++		return ret;
++	}
++
++	vma->vm_flags |= VM_DONTEXPAND | VM_DONTDUMP;
++
++	return 0;
++}
++
++static void avpu_dmabuf_release(struct dma_buf *buf)
++{
++	struct avpu_dmabuf_priv *dinfo = buf->priv;
++	struct avpu_dma_buffer *buffer = dinfo->buffer;
++
++	if (dinfo->sgt_base) {
++		sg_free_table(dinfo->sgt_base);
++		kfree(dinfo->sgt_base);
++	}
++
++
++	dma_free_coherent(dinfo->dev, buffer->size, buffer->cpu_handle,
++			  buffer->dma_handle);
++
++	put_device(dinfo->dev);
++	kzfree(buffer);
++	kfree(dinfo);
++}
++
++static void *avpu_dmabuf_kmap(struct dma_buf *dmabuf, unsigned long page_num)
++{
++	struct avpu_dmabuf_priv *dinfo = dmabuf->priv;
++	void *vaddr = dinfo->buffer->cpu_handle;
++
++	return vaddr + page_num * PAGE_SIZE;
++}
++
++static void *avpu_dmabuf_vmap(struct dma_buf *dbuf)
++{
++	struct avpu_dmabuf_priv *dinfo = dbuf->priv;
++	void *vaddr = dinfo->buffer->cpu_handle;
++
++	return vaddr;
++}
++
++static const struct dma_buf_ops avpu_dmabuf_ops = {
++	.attach		= avpu_dmabuf_attach,
++	.detach		= avpu_dmabuf_detach,
++	.map_dma_buf	= avpu_dmabuf_map,
++	.unmap_dma_buf	= avpu_dmabuf_unmap,
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0)
++/* the map_atomic interface was removed after 4.19 */
++#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 19, 0)
++	.map_atomic	= avpu_dmabuf_kmap,
++#endif
++	.map		= avpu_dmabuf_kmap,
++#else
++	.kmap_atomic	= avpu_dmabuf_kmap,
++	.kmap		= avpu_dmabuf_kmap,
++#endif
++	.vmap		= avpu_dmabuf_vmap,
++	.mmap		= avpu_dmabuf_mmap,
++	.release	= avpu_dmabuf_release,
++};
++
++#if defined(CONFIG_SOC_T40) || defined(CONFIG_SOC_T41)
++static void define_export_info(struct dma_buf_export_info *exp_info, int size, void *priv)
++{
++	exp_info->owner = THIS_MODULE;
++	exp_info->exp_name = KBUILD_MODNAME;
++	exp_info->ops = &avpu_dmabuf_ops;
++	exp_info->flags = O_RDWR;
++	exp_info->resv = NULL;
++	exp_info->size = size;
++	exp_info->priv = priv;
++}
++#endif
++
++static struct sg_table *avpu_get_base_sgt(struct avpu_dmabuf_priv *dinfo)
++{
++	int ret;
++	struct sg_table *sgt;
++	struct avpu_dma_buffer *buf = dinfo->buffer;
++	struct device *dev = dinfo->dev;
++
++	sgt = kzalloc(sizeof(*sgt), GFP_KERNEL);
++	if (!sgt)
++		return NULL;
++
++	ret = dma_get_sgtable(dev, sgt, buf->cpu_handle, buf->dma_handle,
++			      buf->size);
++	if (ret < 0) {
++		kfree(sgt);
++		return NULL;
++	}
++
++	return sgt;
++
++}
++
++static struct dma_buf *avpu_get_dmabuf(void *dma_info_priv)
++{
++	struct dma_buf *dbuf;
++	struct avpu_dmabuf_priv *dinfo = dma_info_priv;
++	struct avpu_dma_buffer *buf = dinfo->buffer;
++#if defined(CONFIG_SOC_T40) || defined(CONFIG_SOC_T41)
++	struct dma_buf_export_info exp_info;
++#endif
++
++	if (!dinfo->sgt_base)
++		dinfo->sgt_base = avpu_get_base_sgt(dinfo);
++
++	if (WARN_ON(!dinfo->sgt_base))
++		return NULL;
++
++#if defined(CONFIG_SOC_T40) || defined(CONFIG_SOC_T41)
++	define_export_info(&exp_info, buf->size, (void *)dinfo);
++	dbuf = dma_buf_export(&exp_info);
++	if (IS_ERR(dbuf)) {
++		pr_err("couldn't export dma buf\n");
++		return NULL;
++	}
++#else
++	dbuf = dma_buf_export((void *)dinfo, &avpu_dmabuf_ops, buf->size, O_RDWR);
++	if (IS_ERR(buf)) {
++		pr_err("couldn't export dma buf\n");
++		return NULL;
++	}
++#endif
++	return dbuf;
++}
++
++static void *avpu_dmabuf_wrap(struct device *dev, unsigned long size,
++			     struct avpu_dma_buffer *buffer)
++{
++	struct avpu_dmabuf_priv *dinfo;
++	struct dma_buf *dbuf;
++
++	dinfo = kzalloc(sizeof(*dinfo), GFP_KERNEL);
++	if (!dinfo)
++		return ERR_PTR(-ENOMEM);
++
++	dinfo->dev = get_device(dev);
++	dinfo->buffer = buffer;
++	dinfo->dma_dir = DMA_BIDIRECTIONAL;
++	dinfo->sgt_base = avpu_get_base_sgt(dinfo);
++
++	dbuf = avpu_get_dmabuf(dinfo);
++	if (IS_ERR_OR_NULL(dbuf))
++		return ERR_PTR(-EINVAL);
++
++	return dbuf;
++}
++
++int avpu_create_dmabuf_fd(struct device *dev, unsigned long size,
++			 struct avpu_dma_buffer *buffer)
++{
++	struct dma_buf *dbuf = avpu_dmabuf_wrap(dev, size, buffer);
++
++	if (IS_ERR(dbuf))
++		return PTR_ERR(dbuf);
++	return dma_buf_fd(dbuf, O_RDWR);
++}
++
++int avpu_allocate_dmabuf(struct device *dev, int size, u32 *fd)
++{
++	struct avpu_dma_buffer *buffer;
++
++	buffer = avpu_alloc_dma(dev, size);
++	if (!buffer) {
++		dev_err(dev, "Can't alloc DMA buffer\n");
++		return -ENOMEM;
++	}
++
++	*fd = avpu_create_dmabuf_fd(dev, size, buffer);
++	return 0;
++}
++
++int avpu_dmabuf_get_address(struct device *dev, u32 fd, u32 *bus_address)
++{
++	struct dma_buf *dbuf;
++	struct dma_buf_attachment *attach;
++	struct sg_table *sgt;
++	int err = 0;
++
++	dbuf = dma_buf_get(fd);
++	if (IS_ERR(dbuf))
++		return -EINVAL;
++	attach = dma_buf_attach(dbuf, dev);
++	if (IS_ERR(attach)) {
++		err = -EINVAL;
++		goto fail_attach;
++	}
++	sgt = dma_buf_map_attachment(attach, DMA_BIDIRECTIONAL);
++	if (IS_ERR(sgt)) {
++		err = -EINVAL;
++		goto fail_map;
++	}
++
++	*bus_address = sg_dma_address(sgt->sgl);
++
++	dma_buf_unmap_attachment(attach, sgt, DMA_BIDIRECTIONAL);
++fail_map:
++	dma_buf_detach(dbuf, attach);
++fail_attach:
++	dma_buf_put(dbuf);
++	return err;
++}
++
+diff --git a/drivers/misc/avpu_sdk/avpu_dmabuf.h b/drivers/misc/avpu_sdk/avpu_dmabuf.h
+new file mode 100644
+index 0000000..4d6cb37
+--- /dev/null
++++ b/drivers/misc/avpu_sdk/avpu_dmabuf.h
+@@ -0,0 +1,13 @@
++#include <linux/device.h>
++#include "avpu_alloc.h"
++
++struct avpu_buffer_info {
++	u32 bus_address;
++	u32 size;
++};
++
++int avpu_create_dmabuf_fd(struct device *dev, unsigned long size,
++			 struct avpu_dma_buffer *buffer);
++int avpu_allocate_dmabuf(struct device *dev, int size, u32 *fd);
++int avpu_dmabuf_get_address(struct device *dev, u32 fd, u32 *bus_address);
++
+diff --git a/drivers/misc/avpu_sdk/avpu_ioctl.h b/drivers/misc/avpu_sdk/avpu_ioctl.h
+new file mode 100644
+index 0000000..33ede96
+--- /dev/null
++++ b/drivers/misc/avpu_sdk/avpu_ioctl.h
+@@ -0,0 +1,22 @@
++#pragma once
++
++#define AL_CMD_UNBLOCK_CHANNEL _IO('q', 1)
++
++#define AL_CMD_IP_WRITE_REG        _IOWR('q', 10, struct avpu_reg)
++#define AL_CMD_IP_READ_REG         _IOWR('q', 11, struct avpu_reg)
++#define AL_CMD_IP_WAIT_IRQ         _IOWR('q', 12, int)
++#define GET_DMA_MMAP      _IOWR('q', 26, struct avpu_dma_info)
++#define GET_DMA_FD        _IOWR('q', 13, struct avpu_dma_info)
++#define GET_DMA_PHY       _IOWR('q', 18, struct avpu_dma_info)
++#define JZ_CMD_FLUSH_CACHE			_IOWR('q', 14, int)
++
++struct avpu_reg {
++	unsigned int id;
++	unsigned int value;
++};
++
++struct avpu_dma_info {
++	__u32 fd;
++	__u32 size;
++	__u32 phy_addr;
++};
+diff --git a/drivers/misc/avpu_sdk/avpu_ip.c b/drivers/misc/avpu_sdk/avpu_ip.c
+new file mode 100644
+index 0000000..f7a9a6f
+--- /dev/null
++++ b/drivers/misc/avpu_sdk/avpu_ip.c
+@@ -0,0 +1,144 @@
++#include <linux/device.h>
++#include <linux/dma-mapping.h>
++#include <linux/err.h>
++#include <linux/firmware.h>
++#include <linux/fs.h>
++#include <linux/init.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/kernel.h>
++#include <linux/mm.h>
++#include <linux/sched.h>
++#include <linux/slab.h>
++#include <linux/clk.h>
++#include <linux/uaccess.h>
++#include <linux/wait.h>
++
++#include "avpu_ip.h"
++
++int avpu_codec_bind_channel(struct avpu_codec_chan *chan,
++			    struct inode *inode)
++{
++	struct avpu_codec_desc *codec;
++	unsigned long flags;
++	struct list_head *pos, *n;
++	struct r_irq *tmp;
++	int ret = 0;
++
++	codec = container_of(inode->i_cdev, struct avpu_codec_desc, cdev);
++
++	spin_lock_irqsave(&codec->i_lock, flags);
++
++	clk_enable(codec->clk);
++	clk_enable(codec->ahb1_gate);
++	clk_enable(codec->clk_gate);
++
++	chan->codec = codec;
++	/* No mcu, there is a one for one mapping */
++	if (codec->chan != NULL) {
++		ret = -ENODEV;
++		goto unlock;
++	}
++
++	list_for_each_safe(pos, n, &codec->irq_masks) {
++		tmp = list_entry(pos, struct r_irq, list);
++		avpu_err("Previous channel lost irq:%x\n", tmp->bitfield);
++		list_del(pos);
++		kmem_cache_free(codec->cache, tmp);
++	}
++
++	codec->chan = chan;
++
++unlock:
++	spin_unlock_irqrestore(&codec->i_lock, flags);
++	return ret;
++
++}
++
++void avpu_codec_unbind_channel(struct avpu_codec_chan *chan)
++{
++	struct avpu_codec_desc *codec;
++	unsigned long flags;
++
++	codec = chan->codec;
++	spin_lock_irqsave(&codec->i_lock, flags);
++
++	clk_disable(codec->clk);
++	clk_disable(codec->clk_gate);
++	clk_disable(codec->ahb1_gate);
++
++	codec->chan = NULL;
++
++	spin_unlock_irqrestore(&codec->i_lock, flags);
++}
++
++int avpu_codec_read_register(struct avpu_codec_chan *chan,
++			     struct avpu_reg *reg)
++{
++	struct avpu_codec_desc *codec = chan->codec;
++
++	if (!chan->codec->regs) {
++		avpu_err("Registers not mapped\n");
++		return -EINVAL;
++	}
++	reg->value = ioread32(chan->codec->regs + reg->id);
++
++	return 0;
++}
++
++void avpu_codec_write_register(struct avpu_codec_chan *chan,
++			       struct avpu_reg *reg)
++{
++	struct avpu_codec_desc *codec = chan->codec;
++
++	if (!chan->codec->regs) {
++		avpu_err("Registers not mapped\n");
++		return;
++	}
++	iowrite32(reg->value, chan->codec->regs + reg->id);
++
++}
++
++irqreturn_t avpu_hardirq_handler(int irq, void *data)
++{
++	struct avpu_codec_desc *codec = (struct avpu_codec_desc *)data;
++	u32 unmasked_irq_bitfield, irq_bitfield;
++	u32 mask;
++	unsigned long flags;
++	struct r_irq *i_callback;
++	int callback_nb;
++	int i = 0;
++	int avpu_interrupt_nb = 20;
++
++	mask = ioread32(codec->regs + AVPU_INTERRUPT_MASK);
++	unmasked_irq_bitfield = ioread32(codec->regs + AVPU_INTERRUPT);
++	irq_bitfield = unmasked_irq_bitfield & mask;
++	if (irq_bitfield == 0) {
++		avpu_dbg("bitfield is 0\n");
++		return IRQ_NONE;
++	}
++	iowrite32(unmasked_irq_bitfield, codec->regs + AVPU_INTERRUPT);
++	ioread32(codec->regs + AVPU_INTERRUPT);
++
++	for (i = 0; i < avpu_interrupt_nb; ++i) {
++		callback_nb = 1U << i;
++		if (irq_bitfield & callback_nb) {
++			i_callback = kmem_cache_alloc(codec->cache, GFP_ATOMIC);
++			if (!i_callback) {
++				avpu_dbg("ENOMEM: Missed interrupt\n");
++				return IRQ_NONE;
++			}
++			i_callback->bitfield = i;
++			spin_lock_irqsave(&codec->i_lock, flags);
++			list_add_tail(&i_callback->list, &codec->irq_masks);
++			spin_unlock_irqrestore(&codec->i_lock, flags);
++		}
++	}
++
++	spin_lock_irqsave(&codec->i_lock, flags);
++	if (codec->chan)
++		wake_up_interruptible(&codec->chan->irq_queue);
++	spin_unlock_irqrestore(&codec->i_lock, flags);
++
++	return IRQ_HANDLED;
++}
+diff --git a/drivers/misc/avpu_sdk/avpu_ip.h b/drivers/misc/avpu_sdk/avpu_ip.h
+new file mode 100644
+index 0000000..d739a8a
+--- /dev/null
++++ b/drivers/misc/avpu_sdk/avpu_ip.h
+@@ -0,0 +1,92 @@
++#pragma once
++
++#include <linux/cdev.h>
++#include <linux/platform_device.h>
++#include <linux/interrupt.h>
++#include <linux/time.h>
++#include <linux/spinlock.h>
++#include <linux/slab.h>
++#include <linux/clk.h>
++
++#include "avpu_ioctl.h"
++#include "avpu_alloc.h"
++
++#define AVPU_NR_DEVS 4
++
++#if defined(CONFIG_SOC_T31) || defined(CONFIG_SOC_C100) || defined(CONFIG_SOC_T40)
++#define AVPU_BASE_OFFSET 0x8000
++#elif defined(CONFIG_SOC_T41)
++#define AVPU_BASE_OFFSET 0x0000
++#endif
++
++#define AXI_ADDR_OFFSET_IP (AVPU_BASE_OFFSET + 0x1208)
++#define AVPU_INTERRUPT_MASK (AVPU_BASE_OFFSET + 0x14)
++#define AVPU_INTERRUPT (AVPU_BASE_OFFSET + 0x18)
++
++#define avpu_writel(val, reg) iowrite32(val, codec->regs + reg)
++#define avpu_readl(reg) ioread32(codec->regs + reg)
++
++#define avpu_dbg(format, ...) \
++	dev_dbg(codec->device, format, ## __VA_ARGS__)
++
++#define avpu_info(format, ...) \
++	dev_info(codec->device, format, ## __VA_ARGS__)
++
++#define avpu_err(format, ...) \
++	dev_err(codec->device, format, ## __VA_ARGS__)
++
++struct avpu_codec_desc;
++struct dma_buf_info {
++	struct avpu_dma_buffer *buffer;
++	struct avpu_codec_desc *codec;
++};
++
++struct r_irq {
++	struct list_head list;
++	u32 bitfield;
++};
++
++struct avpu_codec_desc {
++	struct device *device;
++	void __iomem *regs;             /* Base addr for regs */
++	unsigned long regs_size;        /* end addr for regs */
++	struct cdev cdev;
++	/* one for one mapping in the no mcu case */
++	struct avpu_codec_chan *chan;
++	struct list_head irq_masks;
++	spinlock_t i_lock;
++	struct kmem_cache *cache;
++	int minor;
++	struct clk          *clk;
++	struct clk          *clk_mux;
++	struct clk          *clk_gate;
++#ifdef CONFIG_SOC_T41
++	struct clk          *clk_gate_ivdc;
++#endif
++	struct clk          *ahb1_gate;
++};
++
++struct avpu_dma_buf_mmap {
++	struct list_head list;
++	struct avpu_dma_buffer *buf;
++	int buf_id;
++};
++
++struct avpu_codec_chan {
++	wait_queue_head_t irq_queue;
++	int unblock;
++	spinlock_t lock;
++	struct list_head mem;
++	int num_bufs;
++	struct avpu_codec_desc *codec;
++};
++
++int avpu_codec_bind_channel(struct avpu_codec_chan *chan,
++			    struct inode *inode);
++void avpu_codec_unbind_channel(struct avpu_codec_chan *chan);
++int avpu_codec_read_register(struct avpu_codec_chan *chan,
++			     struct avpu_reg *reg);
++void avpu_codec_write_register(struct avpu_codec_chan *chan,
++			       struct avpu_reg *reg);
++irqreturn_t avpu_irq_handler(int irq, void *data);
++irqreturn_t avpu_hardirq_handler(int irq, void *data);
+diff --git a/drivers/misc/avpu_sdk/avpu_main.c b/drivers/misc/avpu_sdk/avpu_main.c
+new file mode 100644
+index 0000000..d817fdf
+--- /dev/null
++++ b/drivers/misc/avpu_sdk/avpu_main.c
+@@ -0,0 +1,829 @@
++#include <linux/cdev.h>
++#include <linux/debugfs.h>
++#include <linux/delay.h>
++#include <linux/device.h>
++#include <linux/dma-mapping.h>
++#include <linux/err.h>
++#include <linux/fcntl.h>
++#include <linux/firmware.h>
++#include <linux/fs.h>
++#include <linux/init.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/kernel.h>
++#include <linux/kfifo.h>
++#include <linux/mm.h>
++#include <linux/module.h>
++#include <linux/moduleparam.h>
++#include <linux/of.h>
++#include <linux/of_address.h>
++#include <linux/of_irq.h>
++#include <linux/of_platform.h>
++#include <linux/platform_device.h>
++#include <linux/sched.h>
++#include <linux/signal.h>
++#include <linux/slab.h>
++#include <linux/stddef.h>
++#include <linux/uaccess.h>
++#include <linux/vmalloc.h>
++#include <linux/resource.h>
++
++#include "avpu_ioctl.h"
++#include "avpu_alloc_ioctl.h"
++#include "avpu_ip.h"
++
++#define DEV_NAME "avpu"
++
++#define AVPU_DRIVER_VERSION "H20220825a"
++
++int avpu_codec_major;
++int avpu_codec_nr_devs = AVPU_NR_DEVS;
++module_param(avpu_codec_nr_devs, int, S_IRUGO);
++static char *clk_name = CONFIG_AVPU_SDK_CLK_NAME;
++module_param(clk_name, charp, S_IRUGO);
++MODULE_PARM_DESC(clk_name, "chose parent clk");
++static int avpu_clk = CONFIG_AVPU_SDK_CLK_RATE;
++module_param(avpu_clk, int, S_IRUGO);
++MODULE_PARM_DESC(avpu_clk, "avpu clock freq");
++static struct class *module_class;
++
++struct flush_cache_info {
++	unsigned int	addr;
++	unsigned int	len;
++#define WBACK		DMA_TO_DEVICE
++#define INV		DMA_FROM_DEVICE
++#define WBACK_INV	DMA_BIDIRECTIONAL
++	unsigned int	dir;
++};
++
++static void jz_avpu_release(struct device *dev)
++{
++    return;
++}
++
++#if defined(CONFIG_SOC_T31) || defined(CONFIG_SOC_C100) || defined(CONFIG_SOC_T40)
++#define AVPU_IOBASE    0x13200000
++#elif defined(CONFIG_SOC_T41)
++#define AVPU_IOBASE    0x13100000
++#endif
++
++#define AVPU_IOBASE_UNIT(ID)	(AVPU_IOBASE + 0x400000 * ID)
++static u64 avpu_dmamask = ~(u64)0;
++static struct resource jz_avpu_irq_resources[] = {			\
++	[0] = {								\
++		.start          = AVPU_IOBASE_UNIT(0),			\
++		.end            = AVPU_IOBASE_UNIT(0) + 0x100000 - 1,	\
++		.flags          = IORESOURCE_MEM,			\
++	},								\
++	[1] = {								\
++		.start          = 32+30+8,		\
++		.end            = 32+30+8,	\
++		.flags          = IORESOURCE_IRQ,			\
++	},
++};
++
++struct platform_device jz_avpu_irq_device = {					\
++	.name = "avpu",							\
++	.id = 0,								\
++	.dev = {								\
++		.dma_mask				= &avpu_dmamask,			\
++		.coherent_dma_mask      = 0xffffffff,				\
++		.release                = jz_avpu_release,				\
++	},									\
++	.num_resources  = ARRAY_SIZE(jz_avpu_irq_resources),			\
++	.resource       = jz_avpu_irq_resources,				\
++};
++
++int channel_is_ready(struct avpu_codec_chan *chan)
++{
++	unsigned long flags;
++	int ret = chan->unblock;
++
++	spin_lock_irqsave(&chan->codec->i_lock, flags);
++	ret = ret || !list_empty(&chan->codec->irq_masks);
++	spin_unlock_irqrestore(&chan->codec->i_lock, flags);
++	return ret;
++}
++
++static int avpu_codec_open(struct inode *inode, struct file *filp)
++{
++	struct avpu_codec_chan *chan;
++	int ret;
++	/* initialize channel */
++//	printk("--------------%s(%d)-----------\n", __func__, __LINE__);
++	chan = kzalloc(sizeof(struct avpu_codec_chan), GFP_KERNEL);
++	if (!chan) {
++		ret = -ENOMEM;
++		goto fail;
++	}
++
++	INIT_LIST_HEAD(&chan->mem);
++	spin_lock_init(&chan->lock);
++	chan->num_bufs = 0;
++
++	filp->private_data = chan;
++
++	/* irq */
++	init_waitqueue_head(&chan->irq_queue);
++
++	ret = avpu_codec_bind_channel(chan, inode);
++	if (ret)
++		goto fail_codec_binding;
++//	printk("--------------%s(%d)-----------\n", __func__, __LINE__);
++	return 0;
++
++fail_codec_binding:
++//	printk("--------------%s(%d)-----------\n", __func__, __LINE__);
++	kzfree(chan);
++fail:
++//	printk("--------------%s(%d)-----------\n", __func__, __LINE__);
++	return ret;
++}
++
++static int avpu_codec_release(struct inode *inode, struct file *filp)
++{
++	struct avpu_codec_chan *chan = filp->private_data;
++	struct avpu_dma_buf_mmap *tmp;
++	struct list_head *pos, *n;
++//	printk("--------------%s(%d)-----------\n", __func__, __LINE__);
++	avpu_codec_unbind_channel(chan);
++	list_for_each_safe(pos, n, &chan->mem){
++		tmp = list_entry(pos, struct avpu_dma_buf_mmap, list);
++		list_del(pos);
++		kfree(tmp);
++	}
++
++	kfree(chan);
++//	printk("--------------%s(%d)-----------\n", __func__, __LINE__);
++	return 0;
++}
++
++static long avpu_codec_compat_ioctl(struct file *file, unsigned int cmd,
++				    unsigned long arg)
++{
++	long ret = -ENOIOCTLCMD;
++
++	if (file->f_op->unlocked_ioctl)
++		ret = file->f_op->unlocked_ioctl(file, cmd, arg);
++
++	return ret;
++}
++
++static struct avpu_dma_buffer *find_buf_by_id(struct avpu_codec_chan *chan, int desc_id)
++{
++	struct avpu_dma_buf_mmap *cur_buf_mmap;
++
++	list_for_each_entry(cur_buf_mmap, &chan->mem, list){
++		if (cur_buf_mmap->buf_id == desc_id)
++			return cur_buf_mmap->buf;
++	}
++
++	return NULL;
++}
++
++static int avpu_dma_mmap(struct file *filp, struct vm_area_struct *vma)
++{
++	struct avpu_codec_chan *chan = filp->private_data;
++	unsigned long start = vma->vm_start;
++	unsigned long vsize = vma->vm_end - start;
++	/* offset if already in page */
++	int desc_id = vma->vm_pgoff;
++	int ret = 0;
++	struct avpu_dma_buffer *buf = find_buf_by_id(chan, desc_id);
++
++	if (!buf)
++		return -EINVAL;
++
++	vma->vm_pgoff = 0;
++
++	ret = dma_mmap_coherent(chan->codec->device, vma, buf->cpu_handle,
++				buf->dma_handle, vsize);
++	if (ret < 0) {
++		pr_err("Remapping memory failed, error: %d\n", ret);
++		return ret;
++	}
++
++	vma->vm_flags |= VM_DONTEXPAND | VM_DONTDUMP;
++
++	return 0;
++}
++
++static int unblock_channel(struct avpu_codec_chan *chan)
++{
++	chan->unblock = 1;
++//	printk("--------------%s(%d)-----------\n", __func__, __LINE__);
++	wake_up_interruptible(&chan->irq_queue);
++	return 0;
++}
++
++static int wait_irq(struct avpu_codec_chan *chan, unsigned long arg)
++{
++	struct avpu_codec_desc *codec = chan->codec;
++	int callback;
++	struct r_irq *i_callback;
++	unsigned long flags;
++	int ret;
++
++//	printk("--------------%s(%d)-----------\n", __func__, __LINE__);
++	ret = wait_event_interruptible(chan->irq_queue,
++				       channel_is_ready(chan));
++//	printk("--------------%s(%d)-----------\n", __func__, __LINE__);
++	if (ret == -ERESTARTSYS)
++		return ret;
++	if (chan->unblock) {
++		avpu_dbg("Unblocking channel\n");
++		return -EINTR;
++	}
++
++//	printk("--------------%s(%d)-----------\n", __func__, __LINE__);
++	spin_lock_irqsave(&codec->i_lock, flags);
++	i_callback = list_first_entry(&chan->codec->irq_masks,
++				      struct r_irq, list);
++	callback = i_callback->bitfield;
++	list_del(&i_callback->list);
++	kmem_cache_free(codec->cache, i_callback);
++	spin_unlock_irqrestore(&codec->i_lock, flags);
++//	printk("--------------%s(%d)-----------\n", __func__, __LINE__);
++
++	if (copy_to_user((void *)arg, &callback, sizeof(__u32)))
++		return -EFAULT;
++
++	return ret;
++}
++
++static int read_reg(struct avpu_codec_chan *chan, unsigned long arg)
++{
++	struct avpu_reg reg;
++	struct avpu_codec_desc *codec = chan->codec;
++	int err;
++
++	if (copy_from_user(&reg, (struct avpu_reg *)arg, sizeof(struct avpu_reg)))
++		return -EFAULT;
++
++	if (reg.id % 4) {
++		avpu_err("Unaligned register access: 0x%.4X\n",
++			reg.id);
++		return -EINVAL;
++	}
++
++#if defined(CONFIG_SOC_T31) || defined(CONFIG_SOC_C100) || defined(CONFIG_SOC_T40)
++	if (reg.id < 0x8000 || reg.id > chan->codec->regs_size) {
++		avpu_err("Out-of-range register read: 0x%.4X\n",
++			reg.id);
++		return -EINVAL;
++	}
++#elif defined(CONFIG_SOC_T41)
++	if (reg.id < 0x0000 || reg.id > chan->codec->regs_size) {
++		avpu_err("Out-of-range register read: 0x%.4X\n",
++			reg.id);
++		return -EINVAL;
++	}
++#endif
++
++	err = avpu_codec_read_register(chan, &reg);
++	if (err)
++		return err;
++
++	if (copy_to_user((struct avpu_reg *)arg, &reg, sizeof(struct avpu_reg)))
++		return -EFAULT;
++
++	avpu_dbg("Reg read: 0x%.4X: 0x%.8x\n", reg.id, reg.value);
++
++	return 0;
++}
++
++static int write_reg(struct avpu_codec_chan *chan, unsigned long arg)
++{
++	struct avpu_reg reg;
++	struct avpu_codec_desc *codec = chan->codec;
++
++	if (copy_from_user(&reg, (struct avpu_reg *)arg, sizeof(struct avpu_reg)))
++		return -EFAULT;
++		avpu_dbg("Reg write: 0x%.4X: 0x%.8x\n", reg.id, reg.value);
++	if (reg.id == 0x8084 || reg.id == 0x8094)
++		avpu_dbg("Reg write: 0x%.4X: 0x%.8x\n", reg.id, reg.value);
++
++	if (reg.id % 4) {
++		avpu_err("Unaligned register access: 0x%.4X\n",
++			reg.id);
++		return -EINVAL;
++	}
++
++#if defined(CONFIG_SOC_T31) || defined(CONFIG_SOC_C100) || defined(CONFIG_SOC_T40)
++	if (reg.id < 0x8000 || reg.id > chan->codec->regs_size) {
++		avpu_dbg("Out-of-range register write: 0x%.4X\n", reg.id);
++		return -EINVAL;
++	}
++#elif defined(CONFIG_SOC_T41)
++	if (reg.id < 0x0000 || reg.id > chan->codec->regs_size) {
++		avpu_dbg("Out-of-range register write: 0x%.4X\n", reg.id);
++		return -EINVAL;
++	}
++#endif
++
++	avpu_codec_write_register(chan, &reg);
++
++	if (copy_to_user((struct avpu_reg *)arg, &reg, sizeof(struct avpu_reg)))
++		return -EFAULT;
++
++	return 0;
++}
++#if 1
++static long jz_cmd_flush_cache(long arg)
++{
++	struct flush_cache_info info;
++	long ret = 0;
++	if (copy_from_user(&info, (void *)arg, sizeof(info))) {
++		return -EFAULT;
++	}
++
++	dma_cache_sync(NULL, (void *)info.addr, info.len, info.dir);
++
++	return ret;
++}
++#endif
++static long avpu_codec_ioctl(struct file *filp, unsigned int cmd,
++			     unsigned long arg)
++{
++	struct avpu_codec_chan *chan = filp->private_data;
++	struct avpu_codec_desc *codec = chan->codec;
++
++	switch (cmd) {
++	case GET_DMA_MMAP:
++		return avpu_ioctl_get_dma_mmap(codec->device, chan, arg);
++	case GET_DMA_FD:
++		return avpu_ioctl_get_dma_fd(codec->device, arg);
++	case GET_DMA_PHY:
++		return avpu_ioctl_get_dmabuf_dma_addr(codec->device, arg);
++	case AL_CMD_UNBLOCK_CHANNEL:
++		return unblock_channel(chan);
++	case AL_CMD_IP_WAIT_IRQ:
++		return wait_irq(chan, arg);
++	case AL_CMD_IP_READ_REG:
++		return read_reg(chan, arg);
++	case AL_CMD_IP_WRITE_REG:
++		return write_reg(chan, arg);
++	case JZ_CMD_FLUSH_CACHE:
++		return jz_cmd_flush_cache(arg);
++	default:
++		avpu_err("Unknown ioctl: 0x%.8X\n", cmd);
++		return -EINVAL;
++	}
++}
++
++const struct file_operations avpu_codec_fops = {
++	.owner		= THIS_MODULE,
++	.open		= avpu_codec_open,
++	.release	= avpu_codec_release,
++	.unlocked_ioctl = avpu_codec_ioctl,
++	.compat_ioctl	= avpu_codec_compat_ioctl,
++	.mmap		= avpu_dma_mmap,
++};
++
++void clean_up_avpu_codec_cdev(struct avpu_codec_desc *dev)
++{
++	cdev_del(&dev->cdev);
++}
++
++int setup_chrdev_region(void)
++{
++	dev_t dev = 0;
++	int err;
++
++	if (avpu_codec_major == 0) {
++		err = alloc_chrdev_region(&dev, 0, avpu_codec_nr_devs, "avpu");
++		avpu_codec_major = MAJOR(dev);
++
++		if (err) {
++			pr_alert("Allegro codec: can't get major %d\n",
++				 avpu_codec_major);
++			return err;
++		}
++	}
++	return 0;
++}
++
++int avpu_setup_codec_cdev(struct avpu_codec_desc *codec, int minor,
++			  const char *device_name)
++{
++	struct device *device;
++	int err, devno =
++		MKDEV(avpu_codec_major, minor);
++
++	cdev_init(&codec->cdev, &avpu_codec_fops);
++	codec->cdev.owner = THIS_MODULE;
++	err = cdev_add(&codec->cdev, devno, 1);
++	if (err) {
++		avpu_err("Error %d adding avpu device number %d", err, minor);
++		return err;
++	}
++
++	if (device_name != NULL) {
++		device = device_create(module_class, NULL, devno, NULL,
++				       device_name);
++		if (IS_ERR(device)) {
++			pr_err("device not created\n");
++			clean_up_avpu_codec_cdev(codec);
++			return PTR_ERR(device);
++		}
++	}
++
++	return 0;
++}
++
++static int init_codec_desc(struct avpu_codec_desc *codec)
++{
++	INIT_LIST_HEAD(&codec->irq_masks);
++	spin_lock_init(&codec->i_lock);
++	/* make chan requirement explicit */
++	codec->chan = NULL;
++	codec->cache =  kmem_cache_create("avpu_codec_ram",
++					  sizeof(struct r_irq),
++					  0, SLAB_HWCACHE_ALIGN, NULL);
++	if (!codec->cache)
++		return -ENOMEM;
++
++	return 0;
++}
++
++static void deinit_codec_desc(struct avpu_codec_desc *codec)
++{
++	kmem_cache_destroy(codec->cache);
++}
++
++int avpu_codec_probe(struct platform_device *pdev)
++{
++	int err, irq;
++    int ret = -1;
++	static int current_minor;
++	struct resource *res;
++	struct avpu_codec_desc *codec
++		= devm_kzalloc(&pdev->dev, sizeof(*codec), GFP_KERNEL);
++	char *device_name;
++	bool has_irq = false;
++
++	if (!codec)
++		return -ENOMEM;
++
++	codec->device = &pdev->dev;
++
++	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
++	if (!res) {
++		avpu_err("Can't get resource\n");
++		err = -ENODEV;
++		goto out_no_resource;
++	}
++
++	codec->regs = devm_ioremap_nocache(&pdev->dev,
++					   res->start, resource_size(res));
++	codec->regs_size = res->end - res->start;
++
++	if (IS_ERR(codec->regs)) {
++		avpu_err("Can't map registers\n");
++		err = PTR_ERR(codec->regs);
++		goto out_map_register;
++	}
++
++	has_irq = true;
++	irq = platform_get_irq(pdev, 0);
++	if (irq < 0) {
++		avpu_info("No irq requested / Couldn't obtain request irq\n");
++		has_irq = false;
++	}
++
++#ifdef CONFIG_SOC_T41
++#ifdef CONFIG_KERNEL_4_4_94
++	codec->ahb1_gate = clk_get(&pdev->dev, "div_ispa");
++	if (IS_ERR(codec->ahb1_gate)) {
++		avpu_err("ahb1_gate get failed\n");
++		err = PTR_ERR(codec->ahb1_gate);
++		goto out_get_ahb1_clk_gate;
++	}
++
++	codec->clk_gate_ivdc = clk_get(&pdev->dev, "gate_ivdc");
++	if (IS_ERR(codec->clk_gate_ivdc)) {
++		avpu_err("clk_gate_ivdc get failed\n");
++		err = PTR_ERR(codec->clk_gate_ivdc);
++		goto out_get_clk_gate;
++	}
++	clk_prepare_enable(codec->clk_gate_ivdc);
++
++	codec->clk_gate = clk_get(&pdev->dev, "gate_el200");
++	if (IS_ERR(codec->clk_gate)) {
++		avpu_err("clk_gate get failed\n");
++		err = PTR_ERR(codec->clk_gate);
++		goto out_get_clk_gate;
++	}
++
++	codec->clk_mux = clk_get(&pdev->dev,"mux_el200");
++	if (IS_ERR(codec->clk_mux)) {
++		avpu_err("clk get failed\n");
++		err = PTR_ERR(codec->clk_mux);
++		goto out_get_vpu_clk_cgu;
++	}
++
++	ret = clk_set_parent(codec->clk_mux, clk_get(NULL, clk_name));
++	if (ret){
++		printk("clk_set_parent failed!!! parent name = %s\n", clk_name);
++	}
++	codec->clk = clk_get(&pdev->dev,"div_el200");
++	if (IS_ERR(codec->clk)) {
++		avpu_err("clk get failed\n");
++		err = PTR_ERR(codec->clk);
++		goto out_get_vpu_clk_cgu;
++	}
++	clk_set_rate(codec->clk, avpu_clk);
++
++	clk_prepare_enable(codec->ahb1_gate);
++	clk_prepare_enable(codec->clk_gate);
++	clk_prepare_enable(codec->clk);
++#elif defined(CONFIG_KERNEL_3_10)
++	codec->ahb1_gate = clk_get(&pdev->dev, "cgu_ispa");
++	if (IS_ERR(codec->ahb1_gate)) {
++		avpu_err("ahb1_gate get failed\n");
++		err = PTR_ERR(codec->ahb1_gate);
++		goto out_get_ahb1_clk_gate;
++	}
++
++	codec->clk_gate_ivdc = clk_get(&pdev->dev, "ivdc");
++	if (IS_ERR(codec->clk_gate_ivdc)) {
++		avpu_err("clk_gate_ivdc get failed\n");
++		err = PTR_ERR(codec->clk_gate_ivdc);
++		goto out_get_clk_gate;
++	}
++	clk_enable(codec->clk_gate_ivdc);
++
++	codec->clk_gate = clk_get(&pdev->dev, "avpu");
++	if (IS_ERR(codec->clk_gate)) {
++		avpu_err("clk_gate get failed\n");
++		err = PTR_ERR(codec->clk_gate);
++		goto out_get_clk_gate;
++	}
++
++	codec->clk = clk_get(&pdev->dev,"cgu_vpu");
++	if (IS_ERR(codec->clk)) {
++		avpu_err("clk get failed\n");
++		err = PTR_ERR(codec->clk);
++		goto out_get_vpu_clk_cgu;
++	}
++
++	ret = clk_set_parent(codec->clk, clk_get(NULL, clk_name));
++	if (ret){
++		printk("clk_set_parent failed!!! parent name = %s\n", clk_name);
++	}
++
++    clk_set_rate(codec->clk, avpu_clk);
++
++	clk_enable(codec->ahb1_gate);
++	clk_enable(codec->clk_gate);
++	clk_enable(codec->clk);
++#endif
++#elif defined(CONFIG_SOC_T40)
++	codec->ahb1_gate = clk_get(&pdev->dev, "gate_ahb1");
++	if (IS_ERR(codec->ahb1_gate)) {
++		avpu_err("ahb1_gate get failed\n");
++		err = PTR_ERR(codec->ahb1_gate);
++		goto out_get_ahb1_clk_gate;
++	}
++
++	codec->clk_gate = clk_get(&pdev->dev, "gate_el150");
++	if (IS_ERR(codec->clk_gate)) {
++		avpu_err("clk_gate get failed\n");
++		err = PTR_ERR(codec->clk_gate);
++		goto out_get_clk_gate;
++	}
++
++	codec->clk_mux = clk_get(&pdev->dev,"mux_el150");
++	if (IS_ERR(codec->clk_mux)) {
++		avpu_err("clk get failed\n");
++		err = PTR_ERR(codec->clk_mux);
++		goto out_get_vpu_clk_cgu;
++	}
++
++	ret = clk_set_parent(codec->clk_mux, clk_get(NULL, clk_name));
++    if (ret){
++        printk("clk_set_parent failed!!! parent name = %s\n", clk_name);
++    }
++	codec->clk = clk_get(&pdev->dev,"div_el150");
++	if (IS_ERR(codec->clk)) {
++		avpu_err("clk get failed\n");
++		err = PTR_ERR(codec->clk);
++		goto out_get_vpu_clk_cgu;
++	}
++	clk_set_rate(codec->clk, avpu_clk);
++
++	clk_prepare_enable(codec->ahb1_gate);
++	clk_prepare_enable(codec->clk_gate);
++	clk_prepare_enable(codec->clk);
++
++#elif defined(CONFIG_SOC_T31) || defined(CONFIG_SOC_C100)
++	codec->ahb1_gate = clk_get(&pdev->dev, "ahb1");
++	if (IS_ERR(codec->ahb1_gate)) {
++		avpu_err("ahb1_gate get failed\n");
++		err = PTR_ERR(codec->ahb1_gate);
++		goto out_get_ahb1_clk_gate;
++	}
++
++	codec->clk_gate = clk_get(&pdev->dev, "avpu");
++	if (IS_ERR(codec->clk_gate)) {
++		avpu_err("clk_gate get failed\n");
++		err = PTR_ERR(codec->clk_gate);
++		goto out_get_clk_gate;
++	}
++
++	codec->clk = clk_get(&pdev->dev,"cgu_vpu");
++	if (IS_ERR(codec->clk)) {
++		avpu_err("clk get failed\n");
++		err = PTR_ERR(codec->clk);
++		goto out_get_vpu_clk_cgu;
++	}
++	ret = clk_set_parent(codec->clk, clk_get(NULL, clk_name));
++	if (ret){
++		printk("clk_set_parent failed!!! parent name = %s\n", clk_name);
++	}
++	clk_set_rate(codec->clk, avpu_clk);
++
++	clk_enable(codec->ahb1_gate);
++	clk_enable(codec->clk_gate);
++	clk_enable(codec->clk);
++#endif
++
++	err = init_codec_desc(codec);
++	if (err)
++		goto out_failed_request_irq;
++
++	if (has_irq) {
++		err = devm_request_irq(codec->device,
++				       irq,
++				       avpu_hardirq_handler,
++				       IRQF_SHARED, dev_name(&pdev->dev), codec);
++		if (err) {
++			avpu_err("Failed to request IRQ #%d -> :%d\n",
++				irq, err);
++			goto out_failed_request_irq;
++		}
++	}
++
++	platform_set_drvdata(pdev, codec);
++
++#if defined(CONFIG_SOC_T31)
++	if (of_property_read_string(codec->device->of_node, "t31,devicename",
++#elif defined(CONFIG_SOC_C100)
++	if (of_property_read_string(codec->device->of_node, "c100,devicename",
++#endif
++				    (const char **)&device_name) != 0)
++		device_name = NULL;
++
++	err = avpu_setup_codec_cdev(codec, current_minor, DEV_NAME);
++	if (err)
++		return err;
++
++	codec->minor = current_minor;
++	++current_minor;
++	printk("@@@@ avpu driver ok(version %s) @@@@@\n", AVPU_DRIVER_VERSION);
++
++	return 0;
++
++out_get_vpu_clk_cgu:
++out_get_clk_gate:
++out_get_ahb1_clk_gate:
++out_failed_request_irq:
++out_map_register:
++out_no_resource:
++	return err;
++
++}
++
++int avpu_codec_remove(struct platform_device *pdev)
++{
++	struct avpu_codec_desc *codec = platform_get_drvdata(pdev);
++	dev_t dev = MKDEV(avpu_codec_major, codec->minor);
++
++#ifdef CONFIG_SOC_T41
++#ifdef CONFIG_KERNEL_4_4_94
++	clk_disable_unprepare(codec->clk);
++	clk_disable_unprepare(codec->clk_gate);
++	clk_disable_unprepare(codec->clk_gate_ivdc);
++	clk_disable_unprepare(codec->ahb1_gate);
++#elif defined(CONFIG_KERNEL_3_10)
++	clk_disable(codec->clk);
++	clk_disable(codec->clk_gate);
++	clk_disable(codec->clk_gate_ivdc);
++	clk_disable(codec->ahb1_gate);
++	clk_put(codec->clk);
++	clk_put(codec->clk_gate);
++	clk_put(codec->clk_gate_ivdc);
++	clk_put(codec->ahb1_gate);
++#endif
++#elif defined(CONFIG_SOC_T40)
++	clk_disable_unprepare(codec->clk);
++	clk_disable_unprepare(codec->clk_gate);
++	clk_disable_unprepare(codec->ahb1_gate);
++#elif defined(CONFIG_SOC_T31) || defined(CONFIG_SOC_C100)
++	clk_disable(codec->clk);
++	clk_disable(codec->clk_gate);
++	clk_disable(codec->ahb1_gate);
++	clk_put(codec->clk);
++	clk_put(codec->clk_gate);
++	clk_put(codec->ahb1_gate);
++#endif
++
++	device_destroy(module_class, dev);
++	clean_up_avpu_codec_cdev(codec);
++	deinit_codec_desc(codec);
++
++	return 0;
++}
++
++static const struct of_device_id avpu_codec_of_match[] = {
++	{ .compatible = "t31,avpu" },
++	{ .compatible = "c100,avpu" },
++	{ /* sentinel */ },
++};
++
++MODULE_DEVICE_TABLE(of, avpu_codec_of_match);
++
++static struct platform_driver avpu_platform_driver = {
++	.probe			= avpu_codec_probe,
++	.remove			= avpu_codec_remove,
++	.driver			=       {
++		.name		= "avpu",
++		.of_match_table = of_match_ptr(avpu_codec_of_match),
++	},
++};
++
++static int create_module_class(void)
++{
++	module_class = class_create(THIS_MODULE, "avpu_class");
++	if (IS_ERR(module_class))
++		return PTR_ERR(module_class);
++
++	return 0;
++}
++
++static void destroy_module_class(void)
++{
++	class_destroy(module_class);
++}
++
++int avpu_module_init(void)
++{
++	int ret;
++
++	ret = platform_device_register(&jz_avpu_irq_device);
++	if(ret){
++		printk("Failed to insmod t31 vpu driver!\n");
++		return ret;
++	}
++
++	ret = platform_driver_register(&avpu_platform_driver);
++
++	return ret;
++}
++
++void avpu_module_deinit(void)
++{
++	platform_driver_unregister(&avpu_platform_driver);
++	platform_device_unregister(&jz_avpu_irq_device);
++}
++
++static int __init avpu_codec_init(void)
++{
++	dev_t devno;
++	int err = setup_chrdev_region();
++
++	if (err)
++		return err;
++
++	err = create_module_class();
++	if (err)
++		goto fail;
++
++	err = avpu_module_init();
++	if (err)
++		goto fail;
++
++	return 0;
++
++fail:
++	devno = MKDEV(avpu_codec_major, 0);
++	unregister_chrdev_region(devno, avpu_codec_nr_devs);
++
++	return err;
++}
++
++static void __exit avpu_codec_exit(void)
++{
++	dev_t devno = MKDEV(avpu_codec_major, 0);
++
++	avpu_module_deinit();
++	destroy_module_class();
++	unregister_chrdev_region(devno, avpu_codec_nr_devs);
++}
++
++module_init(avpu_codec_init);
++module_exit(avpu_codec_exit);
++MODULE_LICENSE("GPL v2");
++MODULE_AUTHOR("Kevin Grandemange");
++MODULE_AUTHOR("Sebastien Alaiwan");
++MODULE_DESCRIPTION("VPU Driver");
