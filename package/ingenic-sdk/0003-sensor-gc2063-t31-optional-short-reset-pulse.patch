@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000005 Mon Sep 17 00:00:00 2001
+From: Michel Ostojski <michelostojski@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 00:00:00 +0000
+Subject: [PATCH] ingenic-sdk: gc2063 (T31) - optional short reset pulse
+
+The driver resets the sensor with msleep(20), msleep(20), msleep(10) before
+it reads the chip ID. With HZ=100 that is about 80 ms, which a camera that
+cold-starts on every event pays before every first frame: on the CG721 the
+sensor is found about 0.12 s after the video daemon starts, and most of that
+is these three sleeps.
+
+New module option fast_reset (default 0, timing unchanged). With
+fast_reset=1 the pulse is 1 ms high, 2 ms low and 5 ms before the first I2C
+access. If the sensor does not answer after the short pulse, the long one is
+used once more, so a sensor that needs the original timing still starts.
+
+---
+--- a/3.10.14/sensor-src/t31/gc2063.c
++++ b/3.10.14/sensor-src/t31/gc2063.c
+@@ -72,6 +72,10 @@
+ module_param(pwdn_gpio, int, S_IRUGO);
+ MODULE_PARM_DESC(pwdn_gpio, "Power down GPIO NUM");
+ 
++static int fast_reset;
++module_param(fast_reset, int, S_IRUGO);
++MODULE_PARM_DESC(fast_reset, "1: short reset pulse (about 10 ms instead of 80), the long one if the sensor then does not answer");
++
+ static int sensor_gpio_func = DVP_PA_LOW_10BIT;
+ module_param(sensor_gpio_func, int, S_IRUGO);
+ MODULE_PARM_DESC(sensor_gpio_func, "Sensor GPIO function");
+@@ -1553,20 +1557,42 @@
+ 	return ret;
+ }
+ 
++/*
++ * Reset pulse: high, low, high, then a pause before the first I2C access.
++ * The original timing is msleep(20), msleep(20), msleep(10), which with
++ * HZ=100 comes to about 80 ms. A camera that cold-starts on every event
++ * pays that before every first frame; fast_reset=1 uses 1, 2 and 5 ms.
++ */
++static void sensor_reset_pulse(int fast)
++{
++	private_gpio_direction_output(reset_gpio, 1);
++	if (fast)
++		usleep_range(1000, 1500);
++	else
++		private_msleep(20);
++	private_gpio_direction_output(reset_gpio, 0);
++	if (fast)
++		usleep_range(2000, 2500);
++	else
++		private_msleep(20);
++	private_gpio_direction_output(reset_gpio, 1);
++	if (fast)
++		usleep_range(5000, 6000);
++	else
++		private_msleep(10);
++}
++
+ static int sensor_g_chip_ident(struct tx_isp_subdev *sd, struct tx_isp_chip_ident *chip) {
+ 	struct i2c_client *client = tx_isp_get_subdevdata(sd);
+ 	unsigned int ident = 0;
+ 	int ret = ISP_SUCCESS;
++	int have_reset = 0;
+ 
+ 	if (reset_gpio != -1) {
+ 		ret = private_gpio_request(reset_gpio, "sensor_reset");
+ 		if (!ret) {
+-			private_gpio_direction_output(reset_gpio, 1);
+-			private_msleep(20);
+-			private_gpio_direction_output(reset_gpio, 0);
+-			private_msleep(20);
+-			private_gpio_direction_output(reset_gpio, 1);
+-			private_msleep(10);
++			have_reset = 1;
++			sensor_reset_pulse(fast_reset);
+ 		} else {
+ 			ISP_ERROR("gpio request fail %d\n", reset_gpio);
+ 		}
+@@ -1585,6 +1611,12 @@
+ 		}
+ 	}
+ 	ret = sensor_detect(sd, &ident);
++	if (ret && fast_reset && have_reset) {
++		/* no answer after the short pulse: once more with the long one */
++		ISP_WARNING("%s: no answer after the short reset, trying the long one\n", SENSOR_NAME);
++		sensor_reset_pulse(0);
++		ret = sensor_detect(sd, &ident);
++	}
+ 	if (ret) {
+ 		ISP_ERROR("chip found @ 0x%x (%s) is not an %s chip.\n",
+ 			  client->addr, client->adapter->name, SENSOR_NAME);

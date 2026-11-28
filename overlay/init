@@ -181,3 +181,6 @@ mount -o noatime,move /rom/overlay /overlay || die "Failed to move /overlay"
 # mounted underneath; the kernel already holds the workdir from mount time.
 mount -o bind /overlay/root /overlay || die "Failed to bind /overlay"
 mark "root switched, starting /sbin/init"
+
+# Second call of the early hook, now that the root is the overlay.
+[ -x /etc/init.early ] && /etc/init.early root </dev/null >/dev/null 2>&1 &

@@ -20,6 +20,40 @@
 # time before the first frame goes: dmesg | grep init.early
 mark() { echo "init.early: $1" >/dev/kmsg; } 2>/dev/null
 
+# Second call, "init.early root", made by /init right after it has switched
+# the root to the overlay and moved /proc and /dev over.
+#
+# rvd needs the writable layer (its settings), /run (its socket and pid file),
+# /dev/shm (its frame buffers) and /tmp (files of the vendor library). The
+# first is there now. The other three are mounted by "mount -a" from inittab,
+# but only once /sbin/init has been loaded, 0.06 to 0.08 s from now: run the
+# same "mount -a" here. The one in inittab then finds everything mounted and
+# leaves it alone (busybox skips directories that have something mounted).
+# If anything is missing afterwards, S06camera-first starts the daemon as
+# before.
+mounted() { grep -q " $1 tmpfs " /proc/mounts 2>/dev/null; }
+
+if [ "$1" = root ]; then
+	[ -x /usr/bin/rvd ] || exit 0
+	mkdir -p /dev/pts /dev/shm
+	mount -a 2>/dev/null
+	if mounted /dev/shm && mounted /tmp && mounted /run; then
+		# the first call may still be loading the sensor driver
+		i=0
+		while [ "$i" -lt 50 ] && ! grep -q '^sensor_' /proc/modules; do
+			i=$((i + 1))
+			sleep 0.02
+		done
+		mkdir -p /var/run/rss
+		mark "mounts ready, starting rvd"
+		start-stop-daemon -S -b -x /usr/bin/rvd -- -c /etc/raptor.conf
+		: >/run/rvd-started-early
+	else
+		mark "mounts missing, rvd left to S06camera-first"
+	fi
+	exit 0
+fi
+
 mark "start"
 
 # Read the video daemon and its libraries into memory in the background while
@@ -42,39 +76,4 @@ for f in /etc/modules /etc/modules.d/*; do
 done
 mark "image drivers loaded"
 
-[ -x /usr/bin/rvd ] || exit 0
-
-# rvd needs the writable layer (its settings), /run (its socket and pid file),
-# /dev/shm (its frame buffers) and /tmp (files of the vendor library). /init
-# provides the first when it switches the root to the overlay. The other
-# three are mounted by "mount -a" from inittab, 0.06 to 0.08 s later, after
-# /sbin/init has been loaded: mount them here, with the options of
-# /etc/fstab, as soon as the root is the overlay. "mount -a" leaves
-# directories alone that already have something mounted on them. /init moves
-# /proc and then /dev to the new root: until /proc is back the test simply
-# fails, and it waits for /dev too, or /dev/shm would be made in the directory
-# that /dev is about to be mounted over.
-# Give up after 3 s; S06camera-first then starts the daemon as before.
-mounted() { grep -q " $1 tmpfs " /proc/mounts 2>/dev/null; }
-
-i=0
-while [ "$i" -lt 150 ]; do
-	if grep -q '^overlay / overlay' /proc/mounts 2>/dev/null &&
-		grep -q ' /dev devtmpfs ' /proc/mounts 2>/dev/null; then
-		mark "root is the overlay"
-		mkdir -p /dev/shm
-		mounted /dev/shm || mount -t tmpfs -o mode=1777 tmpfs /dev/shm
-		mounted /tmp || mount -t tmpfs -o mode=1777 tmpfs /tmp
-		mounted /run || mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
-		if mounted /dev/shm && mounted /tmp && mounted /run; then
-			mkdir -p /var/run/rss
-			mark "mounts ready, starting rvd"
-			start-stop-daemon -S -b -x /usr/bin/rvd -- -c /etc/raptor.conf
-			: >/run/rvd-started-early
-		fi
-		exit 0
-	fi
-	i=$((i + 1))
-	sleep 0.02
-done
 exit 0
