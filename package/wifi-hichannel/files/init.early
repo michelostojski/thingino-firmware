@@ -59,9 +59,11 @@ mark "start"
 # Read the video daemon and its libraries into memory in the background while
 # the image drivers load. Started with these files already in memory, rvd
 # reaches the sensor 0.19 s sooner (measured on this camera, 0.33 s -> 0.15 s).
+# The sensor's tuning file is read by the image driver when rvd enables the
+# sensor.
 cat /usr/bin/rvd /usr/lib/libimp.so /usr/lib/librss_common.so \
 	/usr/lib/librss_ipc.so /usr/lib/libalog.so /usr/lib/libatomic.so.* \
-	>/dev/null 2>&1 &
+	/etc/sensor/*.bin >/dev/null 2>&1 &
 
 for f in /etc/modules /etc/modules.d/*; do
 	[ -r "$f" ] || continue

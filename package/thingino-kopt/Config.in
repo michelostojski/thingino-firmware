@@ -39,6 +39,19 @@ config BR2_PACKAGE_THINGINO_KOPT_KERNEL_PARTITION_KB
 	  system image: its boot loader variables (mtdparts, kern_size)
 	  and its system partition have to move too.
 
+config BR2_PACKAGE_THINGINO_KOPT_I2C0_SPEED
+	int "I2C bus 0: rate in kHz (0 = kernel default)"
+	default 0
+	depends on BR2_PACKAGE_THINGINO_KOPT
+	help
+	  Rate of I2C bus 0 of the 3.10 kernel (CONFIG_I2C0_SPEED, default
+	  100). Above 100 the controller runs in fast mode; 400 is the
+	  usual fast-mode rate. The image sensor is on this bus, and its
+	  driver writes its whole register table (137 registers for a
+	  GC2063) before the sensor starts to send, so the rate is part of
+	  the time to the first frame. Check that every device on the bus
+	  accepts the rate.
+
 config BR2_PACKAGE_THINGINO_KOPT_SFC_SPEED
 	int "SFC NOR: source clock in MHz (0 = kernel default)"
 	default 0
