@@ -1,0 +1,81 @@
+t31: image driver sleeps: optional trace and precise timing
+
+The image drivers (tx-isp and the sensor drivers) sleep through
+priv_msleep in the function table the kernel hands them, which was msleep().
+msleep() counts in timer ticks, so with HZ=100 a sleep of 1 to 10 ms really
+takes 10 to 20 ms. On a camera that cold-starts on every event, these sleeps
+sit inside the two driver calls that bring up the sensor and the image
+processor (0.13 s and 0.16 s on a CG721) before the first frame.
+
+priv_msleep now points to a wrapper with two switches, both off by default,
+settable as platform.<name>=1 on the kernel command line or at run time in
+/sys/module/platform/parameters/:
+
+  isp_msleep_trace    logs each sleep with its real duration and its caller
+  isp_msleep_precise  sleeps of up to 100 ms use a high-resolution timer
+                      and take the time asked for
+
+diff --git a/arch/mips/xburst/soc-t31/common/platform.c b/arch/mips/xburst/soc-t31/common/platform.c
+index 12945e4..06c3cb8 100644
+--- a/arch/mips/xburst/soc-t31/common/platform.c
++++ b/arch/mips/xburst/soc-t31/common/platform.c
+@@ -14,6 +14,9 @@
+ #include <linux/init.h>
+ #include <linux/resource.h>
+ #include <linux/i2c-gpio.h>
++#include <linux/delay.h>
++#include <linux/hrtimer.h>
++#include <linux/moduleparam.h>
+ 
+ #include <gpio.h>
+ 
+@@ -1178,6 +1181,40 @@ static struct net *private_get_init_net(void)
+ 	return &init_net;
+ }
+ 
++/*
++ * The sleeps of the image drivers (tx-isp and the sensor drivers call
++ * msleep() through the table below).
++ *
++ * msleep() counts in timer ticks: with HZ=100 a sleep of 1 to 10 ms takes 10
++ * to 20 ms. On a camera that cold-starts on every event these sleeps are
++ * part of the time to the first frame. Two switches, both off by default
++ * (kernel command line platform.<name>=1, or at run time
++ * /sys/module/platform/parameters/<name>):
++ *
++ *   isp_msleep_trace    log every such sleep with its real duration and the
++ *                       address it was called from
++ *   isp_msleep_precise  sleep the time asked for, with a high-resolution
++ *                       timer, instead of rounding up to timer ticks
++ */
++static int isp_msleep_trace;
++module_param(isp_msleep_trace, int, 0644);
++static int isp_msleep_precise;
++module_param(isp_msleep_precise, int, 0644);
++
++static void isp_msleep(unsigned int msecs)
++{
++	ktime_t t0 = ktime_get();
++
++	if (isp_msleep_precise && msecs && msecs <= 100)
++		usleep_range(msecs * 1000, msecs * 1000 + 200);
++	else
++		msleep(msecs);
++	if (isp_msleep_trace)
++		printk(KERN_INFO "isp msleep(%u) took %lld us, from %pS\n", msecs,
++		       ktime_to_us(ktime_sub(ktime_get(), t0)),
++		       __builtin_return_address(0));
++}
++
+ static struct jz_driver_common_interfaces private_funcs = {
+ 	.flags_0 = (unsigned int)&(printk),
+ 	/* platform interface */
+@@ -1241,7 +1278,7 @@ static struct jz_driver_common_interfaces private_funcs = {
+ 	.priv_jzgpio_ctrl_pull = jzgpio_ctrl_pull,
+ 
+ 	/* system interface */
+-	.priv_msleep = msleep,
++	.priv_msleep = isp_msleep,
+ 	.priv_capable = capable,
+ 	.priv_sched_clock = sched_clock,
+ 	.priv_try_module_get = try_module_get,
