@@ -1,0 +1,192 @@
+mtdblock: optional read buffer, for file systems on SPI NOR
+
+mtd_blkdevs hands every read request to the translation layer one 512-byte
+sector at a time, and mtdblock turns each sector into its own mtd_read(). On
+SPI NOR every mtd_read() is a separate transfer with its command, address
+and set-up, whose fixed cost is larger than the time 512 bytes take on the
+bus. Measured on a T31 with an XT25F128B at 62.5 MHz on four lines, a file
+system on /dev/mtdblockN reads the flash at about 10 MB/s, a third of what
+the bus carries.
+
+Two changes:
+
+- A new optional operation readsects() for several consecutive sectors.
+  mtd_blkdevs uses it for the current segment of a request, mtdblock
+  implements it.
+
+- CONFIG_MTD_BLOCK_READ_BUFFER_KB (default 0, behaviour unchanged). With a
+  buffer, a piece that is not in it is fetched together with what follows
+  it in one transfer of that size, and the following pieces are copied from
+  memory. File systems read mostly in ascending order, so most transfers
+  are used in full. The buffer is dropped on every write through the device,
+  and while the write cache holds data reads go the old way.
+
+diff --git a/drivers/mtd/Kconfig b/drivers/mtd/Kconfig
+index 5fab4e6..30b16fc 100644
+--- a/drivers/mtd/Kconfig
++++ b/drivers/mtd/Kconfig
+@@ -185,6 +185,22 @@ config MTD_BLOCK
+ 	  You do not need this option for use with the DiskOnChip devices. For
+ 	  those, enable NFTL support (CONFIG_NFTL) instead.
+ 
++config MTD_BLOCK_READ_BUFFER_KB
++	int "Read buffer of the MTD block device in KiB (0 = none)"
++	depends on MTD_BLOCK
++	default 0
++	help
++	  A file system on /dev/mtdblockN reads the flash in pieces of 1 or
++	  4 KiB. On SPI NOR each piece is a transfer of its own, whose fixed
++	  cost is larger than the time such a piece takes on the bus, so the
++	  flash is read at a fraction of the rate the bus allows.
++
++	  With a read buffer, a piece that is not in the buffer is fetched
++	  together with what follows it in one transfer of this size, and
++	  the following pieces are copied from memory. 32 is a good value
++	  for a read-only root file system on SPI NOR. 0 keeps the old
++	  behaviour.
++
+ config MTD_BLOCK_RO
+ 	tristate "Readonly block device access to MTD devices"
+ 	depends on MTD_BLOCK!=y && BLOCK
+diff --git a/drivers/mtd/mtd_blkdevs.c b/drivers/mtd/mtd_blkdevs.c
+index 5073cbc..a95ef49 100644
+--- a/drivers/mtd/mtd_blkdevs.c
++++ b/drivers/mtd/mtd_blkdevs.c
+@@ -98,6 +98,17 @@ static int do_blktrans_request(struct mtd_blktrans_ops *tr,
+ 
+ 	switch(rq_data_dir(req)) {
+ 	case READ:
++		if (tr->readsects) {
++			/*
++			 * The whole current segment (up to a page) with one
++			 * read of the flash, not one read per 512 bytes: on
++			 * SPI NOR every read is a transfer of its own.
++			 */
++			if (tr->readsects(dev, block, nsect, buf))
++				return -EIO;
++			rq_flush_dcache_pages(req);
++			return 0;
++		}
+ 		for (; nsect > 0; nsect--, block++, buf += tr->blksize)
+ 			if (tr->readsect(dev, block, buf))
+ 				return -EIO;
+diff --git a/drivers/mtd/mtdblock.c b/drivers/mtd/mtdblock.c
+index 2aef5dd..d49fb1b 100644
+--- a/drivers/mtd/mtdblock.c
++++ b/drivers/mtd/mtdblock.c
+@@ -42,8 +42,17 @@ struct mtdblk_dev {
+ 	unsigned long cache_offset;
+ 	unsigned int cache_size;
+ 	enum { STATE_EMPTY, STATE_CLEAN, STATE_DIRTY } cache_state;
++	/* read buffer, see mtdblock_readsects() */
++	unsigned char *rbuf;
++	unsigned long rbuf_pos;
++	unsigned int rbuf_len;
+ };
+ 
++#ifndef CONFIG_MTD_BLOCK_READ_BUFFER_KB
++#define CONFIG_MTD_BLOCK_READ_BUFFER_KB 0
++#endif
++#define MTDBLOCK_RBUF_SIZE	(CONFIG_MTD_BLOCK_READ_BUFFER_KB * 1024)
++
+ static DEFINE_MUTEX(mtdblks_lock);
+ 
+ /*
+@@ -263,6 +272,57 @@ static int mtdblock_readsect(struct mtd_blktrans_dev *dev,
+ 	return do_cached_read(mtdblk, block<<9, 512, buf);
+ }
+ 
++/*
++ * A file system reads through here in pieces of 1 or 4 KiB, mostly one after
++ * the other. On SPI NOR every read of the flash is a transfer of its own, and
++ * its fixed cost is larger than the time 1 KiB takes on the bus. With a read
++ * buffer (CONFIG_MTD_BLOCK_READ_BUFFER_KB) a piece that is not in the buffer
++ * is fetched together with what follows it, in one transfer, and the next
++ * pieces are copied from memory.
++ *
++ * The buffer is dropped on every write through this device. While the write
++ * cache holds data, reads go the old way, which looks at that cache.
++ */
++static int mtdblock_readsects(struct mtd_blktrans_dev *dev,
++			      unsigned long block, unsigned long nsect,
++			      char *buf)
++{
++	struct mtdblk_dev *mtdblk = container_of(dev, struct mtdblk_dev, mbd);
++	struct mtd_info *mtd = mtdblk->mbd.mtd;
++	unsigned long pos = block << 9;
++	unsigned long len = nsect << 9;
++	size_t want, retlen;
++
++	if (!MTDBLOCK_RBUF_SIZE || len >= MTDBLOCK_RBUF_SIZE ||
++	    mtdblk->cache_state != STATE_EMPTY || pos + len > mtd->size)
++		goto plain;
++
++	if (mtdblk->rbuf_len && pos >= mtdblk->rbuf_pos &&
++	    pos + len <= mtdblk->rbuf_pos + mtdblk->rbuf_len) {
++		memcpy(buf, mtdblk->rbuf + (pos - mtdblk->rbuf_pos), len);
++		return 0;
++	}
++
++	if (!mtdblk->rbuf) {
++		mtdblk->rbuf = kmalloc(MTDBLOCK_RBUF_SIZE, GFP_KERNEL);
++		if (!mtdblk->rbuf)
++			goto plain;
++	}
++	want = min_t(uint64_t, MTDBLOCK_RBUF_SIZE, mtd->size - pos);
++	mtdblk->rbuf_len = 0;
++	if (mtd_read(mtd, pos, want, &retlen, mtdblk->rbuf) || retlen != want)
++		goto plain;
++	mtdblk->rbuf_pos = pos;
++	mtdblk->rbuf_len = want;
++	memcpy(buf, mtdblk->rbuf, len);
++	return 0;
++
++plain:
++	mtdblk->rbuf_len = 0;
++	/* do_cached_read() takes any length and looks at the write cache */
++	return do_cached_read(mtdblk, pos, len, buf);
++}
++
+ static int mtdblock_writesect(struct mtd_blktrans_dev *dev,
+ 			      unsigned long block, char *buf)
+ {
+@@ -276,6 +336,7 @@ static int mtdblock_writesect(struct mtd_blktrans_dev *dev,
+ 		 * return -EAGAIN sometimes, but why bother?
+ 		 */
+ 	}
++	mtdblk->rbuf_len = 0;
+ 	return do_cached_write(mtdblk, block<<9, 512, buf);
+ }
+ 
+@@ -328,6 +389,9 @@ static void mtdblock_release(struct mtd_blktrans_dev *mbd)
+ 		if (mbd->file_mode & FMODE_WRITE)
+ 			mtd_sync(mbd->mtd);
+ 		vfree(mtdblk->cache_data);
++		kfree(mtdblk->rbuf);
++		mtdblk->rbuf = NULL;
++		mtdblk->rbuf_len = 0;
+ 	}
+ 
+ 	mutex_unlock(&mtdblks_lock);
+@@ -380,6 +444,7 @@ static struct mtd_blktrans_ops mtdblock_tr = {
+ 	.flush		= mtdblock_flush,
+ 	.release	= mtdblock_release,
+ 	.readsect	= mtdblock_readsect,
++	.readsects	= mtdblock_readsects,
+ 	.writesect	= mtdblock_writesect,
+ 	.add_mtd	= mtdblock_add_mtd,
+ 	.remove_dev	= mtdblock_remove_dev,
+diff --git a/include/linux/mtd/blktrans.h b/include/linux/mtd/blktrans.h
+index e93837f..d6c9a71 100644
+--- a/include/linux/mtd/blktrans.h
++++ b/include/linux/mtd/blktrans.h
+@@ -62,6 +62,9 @@ struct mtd_blktrans_ops {
+ 	/* Access functions */
+ 	int (*readsect)(struct mtd_blktrans_dev *dev,
+ 		    unsigned long block, char *buffer);
++	/* optional: several consecutive sectors in one go */
++	int (*readsects)(struct mtd_blktrans_dev *dev, unsigned long block,
++		     unsigned long nsect, char *buffer);
+ 	int (*writesect)(struct mtd_blktrans_dev *dev,
+ 		     unsigned long block, char *buffer);
+ 	int (*discard)(struct mtd_blktrans_dev *dev,

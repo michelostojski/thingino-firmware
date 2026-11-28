@@ -52,6 +52,19 @@ config BR2_PACKAGE_THINGINO_KOPT_I2C0_SPEED
 	  the time to the first frame. Check that every device on the bus
 	  accepts the rate.
 
+config BR2_PACKAGE_THINGINO_KOPT_MTD_BLOCK_READ_BUFFER_KB
+	int "MTD block device: read buffer in KiB (0 = none)"
+	default 0
+	depends on BR2_PACKAGE_THINGINO_KOPT
+	help
+	  Read buffer of /dev/mtdblockN on the 3.10 kernel
+	  (CONFIG_MTD_BLOCK_READ_BUFFER_KB, added by a kernel patch).
+	  Without it, the root file system reads the SPI NOR flash 512
+	  bytes per transfer, at about a third of the rate the bus allows
+	  (10 MB/s measured on the CG721). With a buffer, what is not in it
+	  is fetched in one transfer of this size. 32 suits a read-only
+	  root. 0 keeps the kernel's behaviour.
+
 config BR2_PACKAGE_THINGINO_KOPT_SFC_SPEED
 	int "SFC NOR: source clock in MHz (0 = kernel default)"
 	default 0

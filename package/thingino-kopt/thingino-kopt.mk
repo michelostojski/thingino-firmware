@@ -388,6 +388,18 @@ endef
 endif
 
 ################ WDT #########################
+################ MTD #########################
+# Read buffer of /dev/mtdblockN in KiB (CONFIG_MTD_BLOCK_READ_BUFFER_KB, added
+# by kernel patch 0107): the read-only root on SPI NOR is then read in
+# transfers of this size instead of 512 bytes at a time.
+ifneq ($(BR2_PACKAGE_THINGINO_KOPT_MTD_BLOCK_READ_BUFFER_KB),)
+ifneq ($(BR2_PACKAGE_THINGINO_KOPT_MTD_BLOCK_READ_BUFFER_KB),0)
+define THINGINO_KOPT_LINUX_CONFIG_FIXUPS_MTD_BLOCK_READ_BUFFER
+	$(call KCONFIG_SET_OPT,CONFIG_MTD_BLOCK_READ_BUFFER_KB,$(BR2_PACKAGE_THINGINO_KOPT_MTD_BLOCK_READ_BUFFER_KB))
+endef
+endif
+endif
+
 ################ I2C #########################
 # Rate of I2C bus 0 in kHz (CONFIG_I2C0_SPEED, kernel default 100). The image
 # sensor sits on this bus; its driver writes its whole register table through
@@ -734,6 +746,7 @@ define THINGINO_KOPT_LINUX_CONFIG_FIXUPS
 	$(call THINGINO_KOPT_LINUX_CONFIG_FIXUPS_IPV6)
 	$(call THINGINO_KOPT_LINUX_CONFIG_FIXUPS_NETFILTER)
 	$(call THINGINO_KOPT_LINUX_CONFIG_FIXUPS_NETFILTER6)
+	$(call THINGINO_KOPT_LINUX_CONFIG_FIXUPS_MTD_BLOCK_READ_BUFFER)
 	$(call THINGINO_KOPT_LINUX_CONFIG_FIXUPS_I2C0_SPEED)
 	$(call THINGINO_KOPT_LINUX_CONFIG_FIXUPS_I2C1)
 	$(call THINGINO_KOPT_LINUX_CONFIG_FIXUPS_I2C1_PB25_PB26)
