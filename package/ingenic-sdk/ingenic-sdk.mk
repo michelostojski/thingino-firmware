@@ -110,6 +110,16 @@ define INGENIC_SDK_ISP_BUILTIN_COPY
 	isp_cc=$$(sed -n 's/^COMPILER_VER *= *//p' $(INGENIC_SDK_ISP_BUILTIN_SRC)/isp/t31/Kbuild); \
 	cp $(INGENIC_SDK_ISP_BUILTIN_SRC)/sdk/t31/$$isp_fw/libt31-firmware-$$isp_cc.a \
 		$(INGENIC_SDK_ISP_BUILTIN_DST)/libt31-firmware.o_shipped
+	# The compiled part waits through schedule_timeout() and __udelay().
+	# Point those two references at the wrappers in tx-isp-sleeptrace.c,
+	# which can log each wait (tx_isp_t31.wait_trace).
+	$(TARGET_OBJCOPY) \
+		--redefine-sym schedule_timeout=tx_isp_schedule_timeout \
+		--redefine-sym __udelay=tx_isp_udelay \
+		$(INGENIC_SDK_ISP_BUILTIN_DST)/libt31-firmware.o_shipped
+	cp $(INGENIC_SDK_PKGDIR)/files/tx-isp-sleeptrace.c $(INGENIC_SDK_ISP_BUILTIN_DST)/
+	grep -q tx-isp-sleeptrace $(INGENIC_SDK_ISP_BUILTIN_DST)/Makefile || \
+		echo 'tx-isp-t31-y += tx-isp-sleeptrace.o' >> $(INGENIC_SDK_ISP_BUILTIN_DST)/Makefile
 	printf '%s\n' $(INGENIC_SDK_ISP_BUILTIN_PARAMS) | \
 		sed -n 's/^\([a-z0-9_]*\)=\([0-9a-fx-]*\)$$/\t\1 = \2;/p' \
 		> $(INGENIC_SDK_ISP_BUILTIN_DST)/tx-isp-builtin-params.h
