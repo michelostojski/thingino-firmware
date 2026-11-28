@@ -35,6 +35,7 @@
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/utsname.h>
+#include <sys/wait.h>
 
 #define RVD		"/usr/bin/rvd"
 #define RVD_CONF	"/etc/raptor.conf"
@@ -125,21 +126,45 @@ static void read_ahead(const char *pattern)
 /*
  * The video daemon, its libraries and the sensor's tuning file, read in the
  * background while the data partition is mounted (as /etc/init.early does).
+ * Returns the pid of the reader.
  */
-static void read_ahead_daemon(void)
+static pid_t read_ahead_daemon(void)
 {
 	static const char *const files[] = {
 		RVD, "/usr/lib/libimp.so", "/usr/lib/librss_common.so",
 		"/usr/lib/librss_ipc.so", "/usr/lib/libalog.so",
 		"/usr/lib/libatomic.so.*", "/etc/sensor/*.bin", NULL
 	};
+	pid_t pid;
 	int i;
 
-	if (fork() != 0)
-		return;
+	pid = fork();
+	if (pid != 0)
+		return pid;
 	for (i = 0; files[i]; i++)
 		read_ahead(files[i]);
 	_exit(0);
+}
+
+/*
+ * Everything is read from one flash chip, one request after the other. Once
+ * /sbin/init runs, the shell and the start-up scripts queue up there too, in
+ * front of what the video daemon still needs. So /sbin/init is held back
+ * until the daemon's files are in memory: at most a second, normally about a
+ * tenth.
+ */
+static void wait_read_ahead(pid_t pid)
+{
+	int i;
+
+	if (pid <= 0)
+		return;
+	for (i = 0; i < 200; i++) {
+		if (waitpid(pid, NULL, WNOHANG) != 0)
+			break;
+		usleep(5000);
+	}
+	mark("daemon files in memory");
 }
 
 /* insmod: 0 if the module is loaded (now or already). */
@@ -339,6 +364,7 @@ static void start_rvd(void)
 int main(int argc, char **argv)
 {
 	char buf[2048], dev[32];
+	pid_t reader;
 	int sensors;
 
 	(void)argc;
@@ -359,9 +385,13 @@ int main(int argc, char **argv)
 	if (data_device(dev, sizeof(dev)))
 		run_script("no data partition");
 
-	read_ahead_daemon();
+	/*
+	 * The small driver file first: behind the daemon's files it waited
+	 * 0.1 s for the flash, with the data partition waiting behind it.
+	 */
 	sensors = load_sensor_modules();
 	mark("sensor driver %s", sensors ? "left to /etc/init.early" : "loaded");
+	reader = read_ahead_daemon();
 
 	if (mount(dev, "/overlay", "jffs2", MS_NOATIME, NULL))
 		run_script("data partition not mountable");
@@ -419,6 +449,7 @@ int main(int argc, char **argv)
 			mark("rvd left to S06camera-first");
 		} else {
 			start_rvd();
+			wait_read_ahead(reader);
 		}
 	} else {
 		mark("temporary file systems missing, rvd left to S06camera-first");
