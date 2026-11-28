@@ -50,6 +50,14 @@ define WIFI_HICHANNEL_BUILD_CMDS
 		M=$(@D) modules
 	$(TARGET_CC) $(TARGET_CFLAGS) $(TARGET_LDFLAGS) -Wall \
 		-o $(@D)/tools/hinl $(@D)/tools/hinl.c
+	# init-fast is the first program the kernel runs when the command line
+	# says init=/init-fast. Linked statically so that nothing else has to
+	# be read from flash before it runs; with a toolchain that has no
+	# static C library it is linked the usual way instead.
+	$(TARGET_CC) $(TARGET_CFLAGS) -Os -Wall -static \
+		-o $(@D)/tools/init-fast $(@D)/tools/init-fast.c || \
+	$(TARGET_CC) $(TARGET_CFLAGS) $(TARGET_LDFLAGS) -Os -Wall \
+		-o $(@D)/tools/init-fast $(@D)/tools/init-fast.c
 endef
 
 LINUX_CONFIG_LOCALVERSION = $(shell awk -F "=" '/^CONFIG_LOCALVERSION=/ {print $$2}' $(BR2_LINUX_KERNEL_CUSTOM_CONFIG_FILE))
@@ -71,6 +79,7 @@ define WIFI_HICHANNEL_INSTALL_TARGET_CMDS
 		$(TARGET_DIR)/etc/rc.first
 	$(INSTALL) -D -m 0755 $(WIFI_HICHANNEL_PKGDIR)/files/init.early \
 		$(TARGET_DIR)/etc/init.early
+	$(INSTALL) -D -m 0755 $(@D)/tools/init-fast $(TARGET_DIR)/init-fast
 endef
 
 # On a wake the recorder is what matters: let S31raptor start it right after
