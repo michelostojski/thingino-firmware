@@ -361,6 +361,34 @@ static void start_rvd(void)
 		close(fd);
 }
 
+/*
+ * A mark in the kernel log when the first encoded frame of the main stream is
+ * there. rvd publishes its frames in the shared ring /dev/shm/rss_ring_main,
+ * whose header starts with the 64-bit count of frames written. A child looks
+ * at it every 2 ms, for at most 10 s, and leaves once it has written the mark.
+ */
+static void watch_first_frame(void)
+{
+	unsigned long long count;
+	int fd = -1, i;
+
+	if (kmsg < 0 || fork() != 0)
+		return;
+	for (i = 0; i < 5000; i++) {
+		if (fd < 0)
+			fd = open("/dev/shm/rss_ring_main", O_RDONLY);
+		if (fd >= 0) {
+			count = 0;
+			if (pread(fd, &count, sizeof(count), 0) == (ssize_t)sizeof(count) && count) {
+				mark("first encoded frame");
+				break;
+			}
+		}
+		usleep(2000);
+	}
+	_exit(0);
+}
+
 int main(int argc, char **argv)
 {
 	char buf[2048], dev[32];
@@ -449,6 +477,7 @@ int main(int argc, char **argv)
 			mark("rvd left to S06camera-first");
 		} else {
 			start_rvd();
+			watch_first_frame();
 			wait_read_ahead(reader);
 		}
 	} else {
