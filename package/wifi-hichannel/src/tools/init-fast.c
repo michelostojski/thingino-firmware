@@ -30,6 +30,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <glob.h>
+#include <sched.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -63,6 +64,7 @@ static char isp_name[20];	/* sensor to prepare; empty: none */
 static unsigned int isp_addr;	/* its I2C address */
 static unsigned int isp_buf;	/* start of the video memory; 0: unknown */
 static int isp_fd = -1;		/* the prepared driver, for the video daemon */
+static int isp_first;		/* run the set-up ahead of everything else */
 static int isp_wait = -1;	/* reads the stage reached once it is ready */
 
 /* A line in the kernel log, with the kernel's time stamp. */
@@ -170,6 +172,16 @@ static void isp_options(const char *cmdline)
 	memcpy(isp_name, p, n);
 	isp_name[n] = '\0';
 
+	/*
+	 * With the driver's long wait turned into a sleep (see the ingenic-sdk
+	 * package, tx-isp-sleeptrace.c) the set-up needs the processor for
+	 * about 30 ms in all, in short pieces between waits on the sensor.
+	 * It then runs ahead of the other work, so that each piece starts as
+	 * soon as the sensor is ready. With the original busy wait that would
+	 * stop everything else for 0.16 s, so only then.
+	 */
+	isp_first = strstr(cmdline, "tx_isp_t31.vic_wait_sleep=1") != NULL;
+
 	p = strstr(cmdline, "rmem=");
 	if (p && (p == cmdline || p[-1] == ' ')) {
 		n = strcspn(p, " \n");
@@ -218,6 +230,12 @@ static void isp_prestart(void)
 		return;
 	}
 
+	if (isp_first) {
+		struct sched_param sp = { .sched_priority = 1 };
+
+		if (sched_setscheduler(0, SCHED_FIFO, &sp))
+			mark("image driver: no priority (%s)", strerror(errno));
+	}
 	memset(info, 0, sizeof(info));
 	strcpy((char *)info, isp_name);
 	info[32] = 1;				/* on an I2C bus */
