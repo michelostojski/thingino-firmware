@@ -101,6 +101,24 @@ static int slurp(const char *path, char *buf, int size)
 	return len;
 }
 
+/*
+ * Where the processor's time went since power-on, from the first line of
+ * /proc/stat, in hundredths of a second: user, nice, system, idle, waiting
+ * for flash, interrupts, soft interrupts. Tells whether there was time to
+ * spare up to this point.
+ */
+static void mark_cpu(const char *when)
+{
+	char buf[256], *end;
+
+	if (slurp("/proc/stat", buf, sizeof(buf)) <= 0)
+		return;
+	end = strchr(buf, '\n');
+	if (end)
+		*end = '\0';
+	mark("%s, %s", when, buf);
+}
+
 /* Leave everything to the script. Nothing of ours may be mounted. */
 static void run_script(const char *why)
 {
@@ -209,11 +227,13 @@ static void isp_prestart(void)
 	if (ioctl(isp_fd, ISP_REGISTER_SENSOR, info) < 0)
 		goto out;
 	stage = 1;
+	mark("image driver: sensor registered");
 	memset(input, 0, sizeof(input));
 	ioctl(isp_fd, ISP_ENUMINPUT, input);
 	if (ioctl(isp_fd, ISP_S_INPUT, &index) < 0)
 		goto out;
 	stage = 2;
+	mark("image driver: input selected");
 	if (!isp_buf || ioctl(isp_fd, ISP_GET_BUF_INFO, buf) < 0)
 		goto out;
 	buf[0] = isp_buf;
@@ -225,6 +245,7 @@ static void isp_prestart(void)
 	stage = 4;
 out:
 	mark("image driver prepared, stage %d", stage);
+	mark_cpu("prepared");
 	if (write(p[1], &stage, 1) < 0) {
 		/* the shim then reads "nothing done" */
 	}
@@ -294,7 +315,7 @@ static void wait_read_ahead(pid_t pid)
 			break;
 		usleep(5000);
 	}
-	mark("daemon files in memory");
+	mark_cpu("daemon files in memory");
 }
 
 /* insmod: 0 if the module is loaded (now or already). */
@@ -482,7 +503,7 @@ static void start_rvd(void)
 
 	mkdir("/run/rss", 0755);
 	mkdir("/var/run/rss", 0755);
-	mark("starting rvd");
+	mark_cpu("starting rvd");
 	if (fork() == 0) {
 		setsid();
 		fd = open("/dev/null", O_RDWR);
@@ -528,6 +549,7 @@ static void watch_first_frame(void)
 			count = 0;
 			if (pread(fd, &count, sizeof(count), 0) == (ssize_t)sizeof(count) && count) {
 				mark("first encoded frame");
+				mark_cpu("first frame");
 				break;
 			}
 		}
