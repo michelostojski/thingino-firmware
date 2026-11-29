@@ -1,6 +1,6 @@
 {
   "gpio": {
-    "ircut": "52 53",
+    "ircut": "53 52",
     "ir850": { "pin": 38, "active_low": false }
   }
 }
