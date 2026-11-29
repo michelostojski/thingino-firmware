@@ -48,6 +48,8 @@
 #define RVD_CONF	"/etc/raptor.conf"
 #define SCRIPT		"/init"
 #define ISPSHIM		"/usr/lib/ispshim.so"
+#define SELF		"/init-fast"
+#define MODPROBE_SYSCTL	"/proc/sys/kernel/modprobe"
 
 /* the image driver's set-up calls, as Ingenic's library makes them */
 #define ISP_REGISTER_SENSOR	0x805056c1
@@ -65,7 +67,9 @@ static unsigned int isp_addr;	/* its I2C address */
 static unsigned int isp_buf;	/* start of the video memory; 0: unknown */
 static int isp_fd = -1;		/* the prepared driver, for the video daemon */
 static int isp_first;		/* run the set-up ahead of everything else */
-static int isp_wait = -1;	/* reads the stage reached once it is ready */
+static int isp_wait = -1;
+static char modprobe_saved[64];	/* the kernel's module loader, while replaced */
+static int modprobe_fd = -1;	/* reads the stage reached once it is ready */
 
 /* A line in the kernel log, with the kernel's time stamp. */
 static void mark(const char *fmt, ...)
@@ -121,9 +125,59 @@ static void mark_cpu(const char *when)
 	mark("%s, %s", when, buf);
 }
 
+/*
+ * When a sensor is registered, the image driver asks the kernel to load a
+ * module called like the sensor ("modprobe -q -- gc2063"), and waits for the
+ * answer. There is no such module, the sensor's driver is loaded already,
+ * and the answer does not matter to it. But /sbin/modprobe is BusyBox, not
+ * yet in memory on a cold start, and reading it queues behind the video
+ * daemon's files: the registration then takes 0.2 s where it needs 15 ms.
+ *
+ * During the early set-up the kernel's module loader is therefore this
+ * program, which is in memory and, when it is not the first process, leaves
+ * at once with "not found". The real one is put back before /sbin/init or
+ * the script is started.
+ */
+static void modprobe_fast(void)
+{
+	int fd, n;
+
+	if (access(SELF, X_OK))
+		return;
+	n = slurp(MODPROBE_SYSCTL, modprobe_saved, sizeof(modprobe_saved));
+	while (n > 0 && (modprobe_saved[n - 1] == '\n' || modprobe_saved[n - 1] == ' '))
+		modprobe_saved[--n] = '\0';
+	if (n <= 0) {
+		modprobe_saved[0] = '\0';
+		return;
+	}
+	/* opened now: /proc is somewhere else for a moment later on */
+	modprobe_fd = open(MODPROBE_SYSCTL, O_WRONLY | O_CLOEXEC);
+	fd = open(MODPROBE_SYSCTL, O_WRONLY | O_CLOEXEC);
+	if (modprobe_fd < 0 || fd < 0 || write(fd, SELF "\n", sizeof(SELF)) < 0) {
+		if (modprobe_fd >= 0)
+			close(modprobe_fd);
+		modprobe_fd = -1;
+		modprobe_saved[0] = '\0';
+	}
+	if (fd >= 0)
+		close(fd);
+}
+
+static void modprobe_restore(void)
+{
+	if (modprobe_fd < 0)
+		return;
+	if (write(modprobe_fd, modprobe_saved, strlen(modprobe_saved)) < 0)
+		mark("module loader not restored (%s)", strerror(errno));
+	close(modprobe_fd);
+	modprobe_fd = -1;
+}
+
 /* Leave everything to the script. Nothing of ours may be mounted. */
 static void run_script(const char *why)
 {
+	modprobe_restore();
 	mark("%s, running %s", why, SCRIPT);
 	if (kmsg >= 0)
 		close(kmsg);
@@ -136,6 +190,7 @@ static void run_script(const char *why)
 
 static void run_init(void)
 {
+	modprobe_restore();
 	if (kmsg >= 0)
 		close(kmsg);
 	init_argv[0] = (char *)"/sbin/init";
@@ -224,6 +279,7 @@ static void isp_prestart(void)
 		isp_fd = -1;
 		return;
 	}
+	modprobe_fast();
 	if (fork() != 0) {
 		close(p[1]);
 		isp_wait = p[0];
@@ -583,6 +639,9 @@ int main(int argc, char **argv)
 	int sensors;
 
 	(void)argc;
+	/* started by the kernel as its module loader: see modprobe_fast() */
+	if (getpid() != 1)
+		return 1;
 	init_argv = argv;
 	kmsg = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
 	mark("start");
