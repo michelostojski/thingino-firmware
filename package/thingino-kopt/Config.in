@@ -52,6 +52,17 @@ config BR2_PACKAGE_THINGINO_KOPT_I2C0_SPEED
 	  the time to the first frame. Check that every device on the bus
 	  accepts the rate.
 
+config BR2_PACKAGE_THINGINO_KOPT_PROFILING
+	bool "kernel profiler (/proc/profile)"
+	depends on BR2_PACKAGE_THINGINO_KOPT
+	help
+	  Builds the kernel's own sampling profiler (CONFIG_PROFILING).
+	  It does nothing until profile=<shift> is on the kernel command
+	  line, for example profile=4; then every timer tick that
+	  interrupts kernel code is counted in /proc/profile, one counter
+	  per 2^shift bytes of kernel code. The file is decoded with the
+	  kernel's System.map. For measurements only.
+
 config BR2_PACKAGE_THINGINO_KOPT_MTD_BLOCK_READ_BUFFER_KB
 	int "MTD block device: read buffer in KiB (0 = none)"
 	default 0

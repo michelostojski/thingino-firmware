@@ -400,6 +400,14 @@ endef
 endif
 endif
 
+################ profiler ####################
+# The kernel's sampling profiler; inactive without profile= on the command line.
+ifeq ($(BR2_PACKAGE_THINGINO_KOPT_PROFILING),y)
+define THINGINO_KOPT_LINUX_CONFIG_FIXUPS_PROFILING
+	$(call KCONFIG_ENABLE_OPT,CONFIG_PROFILING)
+endef
+endif
+
 ################ I2C #########################
 # Rate of I2C bus 0 in kHz (CONFIG_I2C0_SPEED, kernel default 100). The image
 # sensor sits on this bus; its driver writes its whole register table through
@@ -748,6 +756,7 @@ define THINGINO_KOPT_LINUX_CONFIG_FIXUPS
 	$(call THINGINO_KOPT_LINUX_CONFIG_FIXUPS_NETFILTER6)
 	$(call THINGINO_KOPT_LINUX_CONFIG_FIXUPS_MTD_BLOCK_READ_BUFFER)
 	$(call THINGINO_KOPT_LINUX_CONFIG_FIXUPS_I2C0_SPEED)
+	$(call THINGINO_KOPT_LINUX_CONFIG_FIXUPS_PROFILING)
 	$(call THINGINO_KOPT_LINUX_CONFIG_FIXUPS_I2C1)
 	$(call THINGINO_KOPT_LINUX_CONFIG_FIXUPS_I2C1_PB25_PB26)
 	$(call THINGINO_KOPT_LINUX_CONFIG_FIXUPS_I2C1_PA16_PA17)
