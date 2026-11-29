@@ -11,6 +11,11 @@
  * Selected with init=/init-fast on the kernel command line; init=/init gives
  * the script back.
  *
+ * With isp_prestart=<sensor>,<i2c address> on the command line (for example
+ * isp_prestart=gc2063,0x37) the image driver is set up here as well, while
+ * the video daemon's files are still being read from flash: see
+ * isp_prestart() below and ispshim.c.
+ *
  * Anything out of the ordinary is left to the script: before the data
  * partition is mounted, and after undoing the mounts later on, this program
  * simply runs /init, which then does everything itself. The script erases
@@ -30,6 +35,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -40,9 +46,24 @@
 #define RVD		"/usr/bin/rvd"
 #define RVD_CONF	"/etc/raptor.conf"
 #define SCRIPT		"/init"
+#define ISPSHIM		"/usr/lib/ispshim.so"
+
+/* the image driver's set-up calls, as Ingenic's library makes them */
+#define ISP_REGISTER_SENSOR	0x805056c1
+#define ISP_ENUMINPUT		0xc050561a
+#define ISP_S_INPUT		0xc0045627
+#define ISP_GET_BUF_INFO	0x800856d5
+#define ISP_SET_BUF_INFO	0x800856d4
+#define ISP_STREAMON		0x80045612
 
 static int kmsg = -1;
 static char **init_argv;
+
+static char isp_name[20];	/* sensor to prepare; empty: none */
+static unsigned int isp_addr;	/* its I2C address */
+static unsigned int isp_buf;	/* start of the video memory; 0: unknown */
+static int isp_fd = -1;		/* the prepared driver, for the video daemon */
+static int isp_wait = -1;	/* reads the stage reached once it is ready */
 
 /* A line in the kernel log, with the kernel's time stamp. */
 static void mark(const char *fmt, ...)
@@ -102,6 +123,114 @@ static void run_init(void)
 	_exit(1);
 }
 
+/* In children that are not the video daemon: let go of the image driver. */
+static void isp_drop(void)
+{
+	if (isp_fd >= 0)
+		close(isp_fd);
+	if (isp_wait >= 0)
+		close(isp_wait);
+	isp_fd = isp_wait = -1;
+}
+
+/* isp_prestart=<sensor>,<address> and the address in rmem=<size>@<address> */
+static void isp_options(const char *cmdline)
+{
+	const char *p = strstr(cmdline, "isp_prestart=");
+	const char *q;
+	size_t n;
+
+	if (!p || (p != cmdline && p[-1] != ' '))
+		return;
+	p += strlen("isp_prestart=");
+	n = strcspn(p, ", \n");
+	if (!n || n >= sizeof(isp_name) || p[n] != ',')
+		return;
+	isp_addr = strtoul(p + n + 1, NULL, 0);
+	if (!isp_addr)
+		return;
+	memcpy(isp_name, p, n);
+	isp_name[n] = '\0';
+
+	p = strstr(cmdline, "rmem=");
+	if (p && (p == cmdline || p[-1] == ' ')) {
+		n = strcspn(p, " \n");
+		q = memchr(p, '@', n);
+		if (q)
+			isp_buf = strtoul(q + 1, NULL, 16);
+	}
+}
+
+/*
+ * Setting up the image driver takes a quarter of a second, nearly all of it
+ * computing: registering the sensor, selecting it, handing over the work
+ * buffer and starting the image processor. Ingenic's library does this when
+ * the video daemon starts, and the daemon only starts once its files have
+ * come from flash, a wait during which the processor has little to do.
+ *
+ * So a child makes the same calls right away. The driver stays open here
+ * and is passed on to the daemon, where ispshim.so gives it to the library
+ * and answers the calls already made. The child reports how far it got
+ * (0 to 4) through a pipe; the shim waits for that before going on.
+ *
+ * The work buffer is the first thing the library takes from the video
+ * memory, so its address is the start of that memory. Without that address
+ * the buffer and the start of the image processor are left to the library.
+ */
+static void isp_prestart(void)
+{
+	unsigned char info[80], input[80];
+	unsigned int buf[2] = { 0, 0 };
+	int p[2], index = 0;
+	char stage = 0;
+
+	if (!isp_name[0] || access(ISPSHIM, R_OK))
+		return;
+	isp_fd = open("/dev/tx-isp", O_RDWR | O_CLOEXEC);
+	if (isp_fd < 0)
+		return;
+	if (pipe2(p, O_CLOEXEC)) {
+		close(isp_fd);
+		isp_fd = -1;
+		return;
+	}
+	if (fork() != 0) {
+		close(p[1]);
+		isp_wait = p[0];
+		return;
+	}
+
+	memset(info, 0, sizeof(info));
+	strcpy((char *)info, isp_name);
+	info[32] = 1;				/* on an I2C bus */
+	strcpy((char *)info + 36, isp_name);
+	memcpy(info + 56, &isp_addr, 4);	/* bus 0 follows */
+	memset(info + 72, 0xff, 4);		/* no pins given */
+	if (ioctl(isp_fd, ISP_REGISTER_SENSOR, info) < 0)
+		goto out;
+	stage = 1;
+	memset(input, 0, sizeof(input));
+	ioctl(isp_fd, ISP_ENUMINPUT, input);
+	if (ioctl(isp_fd, ISP_S_INPUT, &index) < 0)
+		goto out;
+	stage = 2;
+	if (!isp_buf || ioctl(isp_fd, ISP_GET_BUF_INFO, buf) < 0)
+		goto out;
+	buf[0] = isp_buf;
+	if (ioctl(isp_fd, ISP_SET_BUF_INFO, buf) < 0)
+		goto out;
+	stage = 3;
+	if (ioctl(isp_fd, ISP_STREAMON, NULL) < 0)
+		goto out;
+	stage = 4;
+out:
+	mark("image driver prepared, stage %d", stage);
+	if (write(p[1], &stage, 1) < 0) {
+		/* the shim then reads "nothing done" */
+	}
+	_exit(0);
+}
+
 /* Read the files a pattern matches, to have them in memory. */
 static void read_ahead(const char *pattern)
 {
@@ -133,7 +262,7 @@ static pid_t read_ahead_daemon(void)
 	static const char *const files[] = {
 		RVD, "/usr/lib/libimp.so", "/usr/lib/librss_common.so",
 		"/usr/lib/librss_ipc.so", "/usr/lib/libalog.so",
-		"/usr/lib/libatomic.so.*", "/etc/sensor/*.bin", NULL
+		"/usr/lib/libatomic.so.*", ISPSHIM, "/etc/sensor/*.bin", NULL
 	};
 	pid_t pid;
 	int i;
@@ -141,6 +270,7 @@ static pid_t read_ahead_daemon(void)
 	pid = fork();
 	if (pid != 0)
 		return pid;
+	isp_drop();
 	for (i = 0; files[i]; i++)
 		read_ahead(files[i]);
 	_exit(0);
@@ -333,11 +463,22 @@ static int mount_tmp_filesystems(void)
 static void start_rvd(void)
 {
 	static char *const argv[] = { (char *)RVD, (char *)"-c", (char *)RVD_CONF, NULL };
-	static char *const envp[] = {
+	static char env_fd[32], env_wait[40], env_buf[40];
+	static char *envp[8] = {
 		(char *)"PATH=/sbin:/usr/sbin:/bin:/usr/bin",
 		(char *)"HOME=/", (char *)"TERM=linux", NULL
 	};
 	int fd;
+
+	if (isp_fd >= 0) {
+		snprintf(env_fd, sizeof(env_fd), "ISP_PRESTART_FD=%d", isp_fd);
+		snprintf(env_wait, sizeof(env_wait), "ISP_PRESTART_WAIT_FD=%d", isp_wait);
+		snprintf(env_buf, sizeof(env_buf), "ISP_PRESTART_BUF=0x%x", isp_buf);
+		envp[3] = env_fd;
+		envp[4] = env_wait;
+		envp[5] = env_buf;
+		envp[6] = (char *)"LD_PRELOAD=" ISPSHIM;
+	}
 
 	mkdir("/run/rss", 0755);
 	mkdir("/var/run/rss", 0755);
@@ -351,6 +492,11 @@ static void start_rvd(void)
 			dup2(fd, 2);
 			if (fd > 2)
 				close(fd);
+		}
+		if (isp_fd >= 0) {
+			/* these two stay open in the daemon */
+			fcntl(isp_fd, F_SETFD, 0);
+			fcntl(isp_wait, F_SETFD, 0);
 		}
 		execve(RVD, argv, envp);
 		_exit(127);
@@ -374,6 +520,7 @@ static void watch_first_frame(void)
 
 	if (kmsg < 0 || fork() != 0)
 		return;
+	isp_drop();
 	for (i = 0; i < 5000; i++) {
 		if (fd < 0)
 			fd = open("/dev/shm/rss_ring_main", O_RDONLY);
@@ -408,6 +555,7 @@ int main(int argc, char **argv)
 	    strstr(buf, "nfs") || strstr(buf, "mmcblk") || strstr(buf, "ram") ||
 	    strstr(buf, "ubi.mtd="))
 		run_script("not a plain MTD root");
+	isp_options(buf);
 	if (slurp("/proc/filesystems", buf, sizeof(buf)) <= 0 || !strstr(buf, "overlayfs"))
 		run_script("no legacy overlayfs");
 	if (data_device(dev, sizeof(dev)))
@@ -419,6 +567,8 @@ int main(int argc, char **argv)
 	 */
 	sensors = load_sensor_modules();
 	mark("sensor driver %s", sensors ? "left to /etc/init.early" : "loaded");
+	if (!sensors)
+		isp_prestart();
 	reader = read_ahead_daemon();
 
 	if (mount(dev, "/overlay", "jffs2", MS_NOATIME, NULL))
@@ -477,6 +627,7 @@ int main(int argc, char **argv)
 			mark("rvd left to S06camera-first");
 		} else {
 			start_rvd();
+			isp_drop();
 			watch_first_frame();
 			wait_read_ahead(reader);
 		}

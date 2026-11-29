@@ -58,6 +58,10 @@ define WIFI_HICHANNEL_BUILD_CMDS
 		-o $(@D)/tools/init-fast $(@D)/tools/init-fast.c || \
 	$(TARGET_CC) $(TARGET_CFLAGS) $(TARGET_LDFLAGS) -Os -Wall \
 		-o $(@D)/tools/init-fast $(@D)/tools/init-fast.c
+	# loaded into the video daemon when init-fast has prepared the image
+	# driver (isp_prestart= on the kernel command line)
+	$(TARGET_CC) $(TARGET_CFLAGS) $(TARGET_LDFLAGS) -Os -Wall -shared -fPIC \
+		-o $(@D)/tools/ispshim.so $(@D)/tools/ispshim.c -ldl
 endef
 
 LINUX_CONFIG_LOCALVERSION = $(shell awk -F "=" '/^CONFIG_LOCALVERSION=/ {print $$2}' $(BR2_LINUX_KERNEL_CUSTOM_CONFIG_FILE))
@@ -80,6 +84,7 @@ define WIFI_HICHANNEL_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(WIFI_HICHANNEL_PKGDIR)/files/init.early \
 		$(TARGET_DIR)/etc/init.early
 	$(INSTALL) -D -m 0755 $(@D)/tools/init-fast $(TARGET_DIR)/init-fast
+	$(INSTALL) -D -m 0755 $(@D)/tools/ispshim.so $(TARGET_DIR)/usr/lib/ispshim.so
 endef
 
 # On a wake the recorder is what matters: let S31raptor start it right after
