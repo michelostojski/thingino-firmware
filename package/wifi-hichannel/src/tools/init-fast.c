@@ -355,9 +355,16 @@ static void read_ahead(const char *pattern)
 static pid_t read_ahead_daemon(void)
 {
 	static const char *const files[] = {
+		/*
+		 * The tuning file first: the image driver reads it when the
+		 * sensor is selected, the second step of the early set-up,
+		 * about 20 ms from now. Behind the daemon's files that step
+		 * took 96 ms where it needs 47.
+		 */
+		"/etc/sensor/*.bin",
 		RVD, "/usr/lib/libimp.so", "/usr/lib/librss_common.so",
 		"/usr/lib/librss_ipc.so", "/usr/lib/libalog.so",
-		"/usr/lib/libatomic.so.*", ISPSHIM, "/etc/sensor/*.bin", NULL
+		"/usr/lib/libatomic.so.*", ISPSHIM, NULL
 	};
 	pid_t pid;
 	int i;
