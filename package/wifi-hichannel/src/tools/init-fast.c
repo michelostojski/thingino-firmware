@@ -38,6 +38,7 @@
 #include <unistd.h>
 #include <sys/ioctl.h>
 #include <sys/mount.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
@@ -68,6 +69,7 @@ static unsigned int isp_buf;	/* start of the video memory; 0: unknown */
 static int isp_fd = -1;		/* the prepared driver, for the video daemon */
 static int isp_first;		/* run the set-up ahead of everything else */
 static int isp_wait = -1;
+static pid_t rvd_pid;		/* the video daemon, while it has priority */
 static char modprobe_saved[64];	/* the kernel's module loader, while replaced */
 static int modprobe_fd = -1;	/* reads the stage reached once it is ready */
 
@@ -585,8 +587,18 @@ static void start_rvd(void)
 	mkdir("/run/rss", 0755);
 	mkdir("/var/run/rss", 0755);
 	mark_cpu("starting rvd");
-	if (fork() == 0) {
+	rvd_pid = fork();
+	if (rvd_pid == 0) {
 		setsid();
+		/*
+		 * Ahead of the start-up scripts until its first frame: they
+		 * begin while the daemon still sets up the encoder, and took
+		 * a third of the processor from it. watch_first_frame() puts
+		 * the priority back; without the kernel log it does not run.
+		 */
+		if (kmsg >= 0 && setpriority(PRIO_PROCESS, 0, -20)) {
+			/* stays as it is */
+		}
 		fd = open("/dev/null", O_RDWR);
 		if (fd >= 0) {
 			dup2(fd, 0);
@@ -636,6 +648,9 @@ static void watch_first_frame(void)
 		}
 		usleep(2000);
 	}
+	/* the daemon is its own process group: all its threads at once */
+	if (rvd_pid > 0)
+		setpriority(PRIO_PGRP, rvd_pid, 0);
 	_exit(0);
 }
 
